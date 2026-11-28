@@ -40,6 +40,83 @@ async function upload(app: Awaited<ReturnType<typeof createServer>>, cookie: str
   return String(intent.json().assetId);
 }
 
+it.each(["withdraw", "cleanup"])("protects the correct objects when %s overlaps the approval copy", async action => {
+  const { app, db, storage, cookies } = await setup();
+  const cookie = cookies.get("ordinary")!;
+  const cron = { authorization: "Bearer cron" };
+  let started!: () => void;
+  let resume!: () => void;
+  const copied = new Promise<void>(resolve => { started = resolve; });
+  const barrier = new Promise<void>(resolve => { resume = resolve; });
+  try {
+    const id = await upload(app, cookie);
+    const submit = await app.inject({ method: "POST", url: `/api/assets/${id}/gallery`, headers: { cookie } });
+    const galleryId = submit.json().id;
+    await db.execute("UPDATE gallery_items SET created_at = 1 WHERE id = ?", [galleryId]);
+    await db.execute("UPDATE assets SET expires_at = 1 WHERE id = ?", [id]);
+    const copy = storage.copy.bind(storage);
+    const paused = vi.spyOn(storage, "copy").mockImplementationOnce(async (...args) => { await copy(...args); started(); await barrier; });
+    const approval = Promise.resolve(app.inject({ method: "PATCH", url: `/api/admin/gallery-review/${galleryId}`, headers: { cookie: cookies.get("owner")! }, payload: { decision: "approve", tagIds: ["city"] } }));
+    await copied;
+    const target = paused.mock.calls[0][1];
+    if (action === "withdraw") {
+      const response = await app.inject({ method: "DELETE", url: `/api/assets/${id}/gallery`, headers: { cookie } });
+      expect(response.statusCode).toBe(200);
+      resume();
+      expect((await approval).statusCode).toBe(409);
+      const asset = (await findAsset(db, id))!;
+      expect(asset.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 6.99 * 86_400_000);
+      expect(await storage.read(asset.originalPath)).toEqual(png);
+      expect(await storage.head(target)).toBeUndefined();
+      expect(await findGalleryByAsset(db, id)).toBeUndefined();
+      expect(await db.query("SELECT * FROM gallery_item_tags WHERE gallery_item_id = ?", [galleryId])).toEqual([]);
+    } else {
+      const preview = await app.inject({ url: "/api/internal/cleanup?dryRun=true", headers: cron });
+      expect(preview.json().assets).toContainEqual(expect.objectContaining({ assetId: id, reviewing: true, targets: [] }));
+      expect(preview.json().orphans.map((row: { key: string }) => row.key)).not.toContain(target);
+      const run = await app.inject({ url: "/api/internal/cleanup", headers: cron });
+      expect(run.json()).toMatchObject({ deletedAssets: 0, expiredGallery: 0 });
+      resume();
+      expect((await approval).statusCode).toBe(200);
+      expect((await findAsset(db, id))!).toMatchObject({ originalPath: target, expiresAt: null });
+      expect(await findGalleryByAsset(db, id)).toMatchObject({ objectKey: target, status: "approved" });
+      expect(await storage.read(target)).toEqual(png);
+    }
+  } finally { resume(); await app.close(); }
+});
+
+it("previews exact targets, records individual deletion failures and retries them next round", async () => {
+  const { app, db, storage, cookies } = await setup();
+  const run = (preview = false) => app.inject({ url: `/api/internal/cleanup${preview ? "?dryRun=true" : ""}`, headers: { authorization: "Bearer cron" } });
+  try {
+    const id = await upload(app, cookies.get("ordinary")!);
+    const asset = (await findAsset(db, id))!;
+    const orphan = "permanent/legacy/unlinked.png";
+    await storage.put(orphan, png, "image/png");
+    await db.execute("UPDATE assets SET expires_at = 1 WHERE id = ?", [id]);
+    const preview = (await run(true)).json();
+    expect(preview.assets[0].targets).toContainEqual(expect.objectContaining({ assetId: id, key: asset.originalPath, reason: "asset-expired" }));
+    expect(preview.orphans).toContainEqual({ backend: "local", key: orphan, reason: "inventory-no-live-reference" });
+    expect(await findAsset(db, id)).toBeDefined();
+    const remove = storage.delete.bind(storage);
+    let failed = false;
+    vi.spyOn(storage, "delete").mockImplementation(async key => {
+      if (key === asset.originalPath && !failed) { failed = true; throw new Error("storage unavailable"); }
+      await remove(key);
+    });
+    expect((await run()).json().deletedAssets).toBe(1);
+    expect(await findAsset(db, id)).toBeUndefined();
+    expect(await storage.read(asset.originalPath)).toEqual(png);
+    expect(await storage.head(asset.thumbPath!)).toBeUndefined();
+    const [task] = (await run(true)).json().tasks;
+    expect(task).toMatchObject({ assetId: id, key: asset.originalPath, state: "failed", attempts: 1, lastError: "storage unavailable" });
+    expect((await run()).json().deletedAssets).toBe(0);
+    expect(await storage.head(asset.originalPath)).toBeUndefined();
+    expect(await db.queryOne("SELECT state, attempts, last_error FROM asset_cleanup_tasks WHERE id = ?", [task.id])).toEqual({ state: "deleted", attempts: 2, last_error: null });
+    expect(await storage.read(orphan)).toEqual(png);
+  } finally { await app.close(); }
+});
+
 it("keeps only the owner's uploads and generated images forever, including a separate admin", async () => {
   const { app, db, cookies } = await setup();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: png.toString("base64") }] }), { status: 200 })));

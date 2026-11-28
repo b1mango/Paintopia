@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { AppDatabase, DatabaseExecutor } from "../db/database.js";
 import type { AssetRecord, GalleryItemRecord } from "../db/repository.js";
+import { findGalleryByAsset, lockAsset, updateAssetStorage } from "../db/repository.js";
+import { queueTargets } from "./assetCleanup.js";
 import type { AssetStorage } from "./assetStorage.js";
 
 export type AssetRetentionPolicy = { ownerUserId: string | null; days: number };
@@ -29,13 +31,26 @@ export function personalAssetKey(policy: AssetRetentionPolicy, userId: string, a
 export async function preservePermanentAsset(
   db: AppDatabase, storage: AssetStorage, asset: AssetRecord, gallery?: GalleryItemRecord
 ): Promise<void> {
+  await db.transaction(async tx => {
+    const current = await lockAsset(tx, asset.id);
+    const item = await findGalleryByAsset(tx, asset.id);
+    if (current?.originalPath !== asset.originalPath || item?.id !== gallery?.id || item?.status !== gallery?.status) {
+      throw new Error(`Asset changed during preservation: ${asset.id}`);
+    }
+    await preserveLockedAsset(tx, db.dataDir, storage, current, item);
+  });
+}
+
+export async function preserveLockedAsset(
+  tx: DatabaseExecutor, dataDir: string, storage: AssetStorage, asset: AssetRecord, gallery?: GalleryItemRecord
+): Promise<void> {
   const approved = gallery?.status === "approved";
   const extension = asset.mimeType === "image/jpeg" ? "jpg" : asset.mimeType === "image/webp" ? "webp" : "png";
   const target = approved ? `gallery/${gallery.id}.${extension}` : `permanent/${asset.userId}/${asset.id}.${extension}`;
   const source = approved && gallery.objectKey ? gallery.objectKey : asset.originalPath;
   let bytes: Buffer;
   if (asset.storageBackend === "local" && path.isAbsolute(source)) {
-    const relative = path.relative(path.resolve(db.dataDir), path.resolve(source));
+    const relative = path.relative(path.resolve(dataDir), path.resolve(source));
     if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Asset path escapes data directory");
     bytes = await readFile(source);
   } else {
@@ -45,18 +60,10 @@ export async function preservePermanentAsset(
   const digest = (value: Buffer) => createHash("sha256").update(value).digest("hex");
   if (!existing) await storage.put(target, bytes, asset.mimeType);
   if (digest(await storage.read(target)) !== digest(bytes)) throw new Error(`Permanent asset verification failed: ${asset.id}`);
-  await db.transaction(async (tx) => {
-    const changed = await tx.execute(
-      "UPDATE assets SET original_path = ?, storage_backend = ?, expires_at = NULL WHERE id = ? AND original_path = ?",
-      [target, storage.backend, asset.id, asset.originalPath]
-    );
-    if (!changed) throw new Error(`Asset changed during preservation: ${asset.id}`);
-    if (approved) {
-      const galleryChanged = await tx.execute(
-        "UPDATE gallery_items SET object_key = ? WHERE id = ? AND status = 'approved'",
-        [target, gallery.id]
-      );
-      if (!galleryChanged) throw new Error(`Gallery changed during preservation: ${gallery.id}`);
-    }
-  });
+  await updateAssetStorage(tx, asset.id, { originalPath: target, storageBackend: storage.backend, expiresAt: null });
+  if (approved) await tx.execute("UPDATE gallery_items SET object_key = ? WHERE id = ?", [target, gallery.id]);
+  const targets = [{ backend: asset.storageBackend, key: asset.originalPath }];
+  if (approved && gallery.objectKey && gallery.objectKey !== asset.originalPath) targets.push({ backend: storage.backend, key: gallery.objectKey });
+  await queueTargets(tx, targets.filter(row => row.key !== target || row.backend !== storage.backend)
+    .map(row => ({ ...row, assetId: asset.id, galleryId: gallery?.id ?? null, reason: "preservation-source" })));
 }

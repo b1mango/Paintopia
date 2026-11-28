@@ -124,6 +124,15 @@ export function migrate(database: Database.Database): void {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS asset_cleanup_tasks (
+      id TEXT PRIMARY KEY, backend TEXT NOT NULL, object_key TEXT NOT NULL, asset_id TEXT NOT NULL,
+      gallery_id TEXT, reason TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS asset_cleanup_tasks_state_idx ON asset_cleanup_tasks(state);
+    CREATE TABLE IF NOT EXISTS gallery_review_copies (
+      object_key TEXT PRIMARY KEY, gallery_id TEXT NOT NULL REFERENCES gallery_items(id) ON DELETE CASCADE, started_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS gallery_tags (
       id TEXT PRIMARY KEY,
       label TEXT NOT NULL,

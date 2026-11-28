@@ -588,6 +588,11 @@ export async function findAsset(db: DatabaseExecutor, id: string): Promise<Asset
   return row ? normalizeAsset(row) : undefined;
 }
 
+export async function lockAsset(tx: DatabaseExecutor, id: string): Promise<AssetRecord | undefined> {
+  const changed = await tx.execute("UPDATE assets SET status = status WHERE id = ?", [id]);
+  return changed ? findAsset(tx, id) : undefined;
+}
+
 export async function listGenerationJobAssets(
   db: DatabaseExecutor,
   userId: string,
