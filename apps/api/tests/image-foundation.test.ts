@@ -291,6 +291,25 @@ function reviewMultipart(fields: Record<string, string>) {
   return { payload, contentType: "multipart/form-data; boundary=" + boundary };
 }
 
+it("forwards GIF parameters from multipart edits through the selected GPT Image 2.6 channel", async () => {
+  const { app, cookie } = await setup();
+  const assetId = await reviewReference(app, cookie);
+  const model = "gpt-image-2.6-flare";
+  const created = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: "image", name: "test", baseUrl: provider.baseUrl, apiKey: "mock", model, mode: "generations" } });
+  expect(created.statusCode).toBe(201);
+  const gif = await sharp({ create: { width: 16, height: 16, channels: 3, background: "blue" } }).gif().toBuffer();
+  const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: gif.toString("base64") }] })));
+  vi.stubGlobal("fetch", fetcher);
+
+  const fields = { model, size: "512x512", quality: "max", output_format: "gif", complexity: "medium", frame_count: "4", frame_duration_ms: "250" };
+  const form = reviewMultipart({ prompt: "lake", assetId, providerId: created.json().id, ...fields });
+  const result = await app.inject({ method: "POST", url: "/api/generate/edit", headers: { cookie, "content-type": form.contentType }, payload: form.payload });
+  expect(result.statusCode, result.body).toBe(200);
+  expect(fetcher).toHaveBeenCalledWith("https://example.test/v1/images/edits", expect.objectContaining({ method: "POST" }));
+  expect(Object.fromEntries(fetcher.mock.calls[0]![1]?.body as FormData)).toEqual({ ...fields, prompt: "lake", n: "1", image: expect.any(Blob) });
+  expect(result.json().assets[0].params).toMatchObject({ output_format: "gif", frame_count: 4, frame_duration_ms: 250 });
+});
+
 describe("P1 auto-size and long prompt regressions", () => {
   it.each(["generation", "stream", "edit", "multipart"] as const)("rejects cheap auto-size aliases and charges legitimate auto for %s", async mode => {
     const { app, cookie, db } = await setup();

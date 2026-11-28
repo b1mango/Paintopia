@@ -80,6 +80,7 @@ export async function sendAssetDisplay(
   storage: AssetStorage,
   asset: repo.AssetRecord
 ) {
+  if (asset.mimeType === "image/gif") return sendAssetImage(reply, appDb, storage, asset);
   const key = assetDisplayKey(asset.id);
   if (!await storage.head(key)) {
     const display = await createImageDisplay(await readStoredAsset(appDb, storage, asset));

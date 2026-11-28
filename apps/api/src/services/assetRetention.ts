@@ -6,6 +6,7 @@ import type { AssetRecord, GalleryItemRecord } from "../db/repository.js";
 import { findGalleryByAsset, lockAsset, updateAssetStorage } from "../db/repository.js";
 import { queueTargets } from "./assetCleanup.js";
 import type { AssetStorage } from "./assetStorage.js";
+import { storageExtension } from "./assets.js";
 
 export type AssetRetentionPolicy = { ownerUserId: string | null; days: number };
 
@@ -23,7 +24,7 @@ export function personalAssetExpiry(policy: AssetRetentionPolicy, userId: string
 
 export function personalAssetKey(policy: AssetRetentionPolicy, userId: string, assetId: string, mimeType: string): string {
   const prefix = userId === policy.ownerUserId ? "permanent" : "temporary";
-  const extension = mimeType === "image/jpeg" ? "jpg" : mimeType === "image/webp" ? "webp" : "png";
+  const extension = storageExtension(mimeType);
   return `${prefix}/${userId}/${assetId}.${extension}`;
 }
 
@@ -45,7 +46,7 @@ export async function preserveLockedAsset(
   tx: DatabaseExecutor, dataDir: string, storage: AssetStorage, asset: AssetRecord, gallery?: GalleryItemRecord
 ): Promise<void> {
   const approved = gallery?.status === "approved";
-  const extension = asset.mimeType === "image/jpeg" ? "jpg" : asset.mimeType === "image/webp" ? "webp" : "png";
+  const extension = storageExtension(asset.mimeType);
   const target = approved ? `gallery/${gallery.id}.${extension}` : `permanent/${asset.userId}/${asset.id}.${extension}`;
   const source = approved && gallery.objectKey ? gallery.objectKey : asset.originalPath;
   let bytes: Buffer;
