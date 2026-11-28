@@ -186,7 +186,21 @@ export const auditLogs = sqliteTable("audit_logs", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull()
 });
 
+export const assetCleanupTasks = sqliteTable("asset_cleanup_tasks", {
+  id: text("id").primaryKey(), backend: text("backend").notNull(), objectKey: text("object_key").notNull(),
+  assetId: text("asset_id").notNull(), galleryId: text("gallery_id"), reason: text("reason").notNull(),
+  state: text("state").notNull(), attempts: integer("attempts").notNull().default(0), lastError: text("last_error")
+});
+
+export const galleryReviewCopies = sqliteTable("gallery_review_copies", {
+  objectKey: text("object_key").primaryKey(),
+  galleryId: text("gallery_id").notNull().references(() => galleryItems.id, { onDelete: "cascade" }),
+  startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull()
+});
+
 export const schema = {
+  assetCleanupTasks,
+  galleryReviewCopies,
   users,
   sessions,
   userPreferences,

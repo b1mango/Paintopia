@@ -155,7 +155,7 @@ describe("manual gallery tags", () => {
   });
 
   it.each(["approve", "tags"])("returns a conflict if a work is withdrawn immediately after %s commits", async (action) => {
-    const { app, seed, patch, db, userCookie } = await setup();
+    const { app, seed, patch, db, storage, userCookie } = await setup();
     await seed("art", action === "tags" ? "approved" : "pending");
     const transaction = db.transaction.bind(db);
     vi.spyOn(db, "transaction").mockImplementationOnce(async (work) => {
@@ -169,6 +169,10 @@ describe("manual gallery tags", () => {
     expect(response.json().error).toContain("撤回");
     expect(await findGallery(db, "art")).toBeUndefined();
     expect((await listGalleryTags(db, ["art"])).get("art")).toEqual([]);
+    const asset = (await findAsset(db, "art"))!;
+    expect(asset.originalPath).toBe("temporary/user/art.png");
+    expect(asset.expiresAt!.getTime()).toBeGreaterThan(Date.now() + 6.99 * 86_400_000);
+    expect(await storage.read(asset.originalPath)).toEqual(png);
   });
 
   it("requires admin access and 1–8 unique vocabulary IDs before publishing", async () => {

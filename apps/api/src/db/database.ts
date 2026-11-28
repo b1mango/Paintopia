@@ -11,7 +11,7 @@ import { bootstrapAdmin } from "../services/authService.js";
 import { initializePromptSourceTables } from "../services/promptSourceCache.js";
 
 // Increment whenever migrations or startup seeds change.
-export const SCHEMA_VERSION = "2026-11-06.1";
+export const SCHEMA_VERSION = "2026-11-28.1";
 
 export type DatabaseValue = string | number | boolean | Date | Buffer | null;
 
@@ -66,7 +66,9 @@ async function createSqliteDatabase(options: AppDatabaseOptions): Promise<AppDat
 
   let transactionTail: Promise<void> = Promise.resolve();
   const database: AppDatabase = {
-    ...executor,
+    query: async (sql, params) => { await transactionTail; return executor.query(sql, params); },
+    queryOne: async (sql, params) => { await transactionTail; return executor.queryOne(sql, params); },
+    execute: async (sql, params) => { await transactionTail; return executor.execute(sql, params); },
     dialect: "sqlite",
     schema,
     dataDir: options.dataDir,

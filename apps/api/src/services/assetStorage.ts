@@ -3,11 +3,12 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { mkdir, readFile, stat, unlink, writeFile, copyFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, unlink, writeFile, copyFile } from "node:fs/promises";
 import path from "node:path";
 
 export type R2StorageConfig = {
@@ -24,6 +25,7 @@ export type StoredObjectInfo = {
 
 export type AssetStorage = {
   backend: "local" | "r2";
+  inventory: () => AsyncIterable<string>;
   put: (key: string, bytes: Buffer, contentType: string) => Promise<void>;
   read: (key: string) => Promise<Buffer>;
   copy: (sourceKey: string, targetKey: string, contentType?: string) => Promise<void>;
@@ -53,6 +55,7 @@ function createLocalStorage(dataDir: string): AssetStorage {
 
   return {
     backend: "local",
+    inventory: () => localFiles(root),
     put: async (key, bytes) => {
       const target = resolveKey(key);
       await mkdir(path.dirname(target), { recursive: true });
@@ -83,6 +86,18 @@ function createLocalStorage(dataDir: string): AssetStorage {
   };
 }
 
+export async function* localFiles(root: string, prefix = ""): AsyncGenerator<string> {
+  const entries = await readdir(path.join(root, prefix), { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  for (const entry of entries) {
+    const key = path.join(prefix, entry.name);
+    if (entry.isDirectory()) yield* localFiles(root, key);
+    else if (entry.isFile()) yield key;
+  }
+}
+
 function createR2Storage(config: R2StorageConfig): AssetStorage {
   const client = new S3Client({
     region: "auto",
@@ -95,6 +110,14 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
 
   return {
     backend: "r2",
+    inventory: async function* () {
+      let token: string | undefined;
+      do {
+        const page = await client.send(new ListObjectsV2Command({ Bucket: config.bucket, Prefix: "permanent/", ContinuationToken: token }));
+        for (const object of page.Contents ?? []) if (object.Key) yield object.Key;
+        token = page.NextContinuationToken;
+      } while (token);
+    },
     put: async (key, bytes, contentType) => {
       await client.send(new PutObjectCommand({
         Bucket: config.bucket,

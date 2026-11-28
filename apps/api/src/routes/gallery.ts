@@ -7,6 +7,8 @@ import { z } from "zod";
 import * as repo from "../db/repository.js";
 import type { ServerContext } from "../server/context.js";
 import { personalAssetExpiry, personalAssetKey } from "../services/assetRetention.js";
+import { galleryTargets, queueTargets, runCleanupTasks } from "../services/assetCleanup.js";
+import { HttpRequestError } from "../services/requestError.js";
 import { approvedGalleryKey, assetDisplayKey, copyAssetObject, galleryDisplayKey, pendingGalleryKey, serializeGalleryItem } from "../services/assets.js";
 import { createImageDisplay, createImageThumbnail } from "../services/imageThumbnail.js";
 import { assetDownloadFileName, getAssetThumbnailKey, sendAssetDisplay, sendAssetImage, sendStorageObject } from "./assetDelivery.js";
@@ -49,7 +51,11 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       rejectionReason: null,
       createdAt: now
     };
-    if (!await repo.insertGallery(appDb, galleryItem)) {
+    const inserted = await appDb.transaction(async tx => {
+      const current = await repo.lockAsset(tx, asset.id);
+      return current && current.originalPath === asset.originalPath && await repo.insertGallery(tx, galleryItem);
+    });
+    if (!inserted) {
       await assetStorage.delete(pendingKey);
       const concurrentItem = await repo.findGalleryByAsset(appDb, asset.id);
       if (!concurrentItem) return reply.code(409).send({ error: "画廊状态已变化，请重试" });
@@ -62,29 +68,30 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
   app.delete("/api/assets/:id/gallery", { preHandler: ctx.requireAuth }, async (request, reply) => {
     const user = (request as AuthedRequest).user;
     const { id } = idParamSchema.parse(request.params);
-    const asset = await repo.findAsset(appDb, id);
-
-    if (!asset || (asset.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "资产不存在" });
-    }
-
-    const galleryItem = await repo.findGalleryByAsset(appDb, asset.id);
-    if (galleryItem?.status === "approved" && galleryItem.objectKey) {
-      const personalKey = personalAssetKey(assetRetention, asset.userId, asset.id, asset.mimeType);
-      await assetStorage.copy(galleryItem.objectKey, personalKey, asset.mimeType);
-      await repo.updateAssetStorage(appDb, asset.id, {
-        originalPath: personalKey,
-        storageBackend: assetStorage.backend,
-        expiresAt: personalAssetExpiry(assetRetention, asset.userId, new Date())
-      });
-    }
-    await repo.deleteGalleryByAsset(appDb, asset.id);
-    if (galleryItem?.objectKey) {
-      await assetStorage.delete(galleryItem.objectKey);
-    }
-    if (galleryItem) await assetStorage.delete(galleryDisplayKey(galleryItem.id));
-
-    return { expiresAt: (await repo.findAsset(appDb, asset.id))?.expiresAt?.toISOString() ?? null };
+    const result = await appDb.transaction(async tx => {
+      const asset = await repo.lockAsset(tx, id);
+      if (!asset || (asset.userId !== user.id && user.role !== "admin")) throw new HttpRequestError(404, "资产不存在");
+      const item = await repo.findGalleryByAsset(tx, id);
+      if (!item) return { expiresAt: asset.expiresAt, tasks: [] };
+      let originalPath = asset.originalPath;
+      let backend = asset.storageBackend;
+      if (item.status === "approved") {
+        originalPath = personalAssetKey(assetRetention, asset.userId, id, asset.mimeType);
+        if (item.objectKey) await assetStorage.copy(item.objectKey, originalPath, asset.mimeType);
+        else await copyAssetObject(appDb, assetStorage, asset, originalPath);
+        backend = assetStorage.backend;
+      }
+      const expiresAt = personalAssetExpiry(assetRetention, asset.userId, new Date());
+      await repo.updateAssetStorage(tx, id, { originalPath, storageBackend: backend, expiresAt });
+      await repo.deleteGalleryByAsset(tx, id);
+      const targets = galleryTargets(assetStorage.backend, item, "withdrawn");
+      if (asset.originalPath !== originalPath && asset.originalPath !== item.objectKey) {
+        targets.push({ key: asset.originalPath, backend: asset.storageBackend, assetId: id, galleryId: item.id, reason: "withdrawn" });
+      }
+      return { expiresAt, tasks: await queueTargets(tx, targets) };
+    });
+    await runCleanupTasks(appDb, assetStorage, result.tasks);
+    return { expiresAt: result.expiresAt?.toISOString() ?? null };
   });
 
   app.get("/api/gallery/:id/image", { preHandler: ctx.requireAuth }, async (request, reply) => {
@@ -240,10 +247,23 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     }
     // Each approval owns its copy: a losing request must never delete the winner's object.
     const permanentKey = body.decision === "approve" ? approvedGalleryKey(`${item.id}-${nanoid()}`, item.objectKey!) : null;
+    const lockClause = appDb.dialect === "postgres" ? " FOR UPDATE OF a, g" : "";
+    if (permanentKey && !await appDb.execute(`INSERT INTO gallery_review_copies(object_key, gallery_id, started_at)
+      SELECT ?, g.id, ? FROM assets a JOIN gallery_items g ON a.id = g.asset_id WHERE g.id = ? AND g.status = 'pending'${lockClause}`, [permanentKey, new Date(), item.id])) {
+      return reply.code(409).send({ error: "该作品已被审核或撤回，请刷新列表" });
+    }
     let committed = false;
     try {
-      if (permanentKey) await assetStorage.copy(item.objectKey!, permanentKey);
+      if (permanentKey) {
+        try { await assetStorage.copy(item.objectKey!, permanentKey); }
+        catch (error) {
+          if ((await repo.findGallery(appDb, item.id))?.status !== "pending") return reply.code(409).send({ error: "该作品已被审核或撤回，请刷新列表" });
+          throw error;
+        }
+      }
       const changed = await appDb.transaction(async (tx) => {
+        const asset = await repo.lockAsset(tx, item.assetId);
+        if (!asset) return false;
         const changed = await repo.reviewGallery(tx, item.id, {
           status: body.decision === "approve" ? "approved" : "rejected",
           objectKey: permanentKey,
@@ -252,6 +272,7 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
         });
         if (!changed) return false;
         if (body.decision === "approve") {
+          await queueTargets(tx, [{ backend: asset.storageBackend, key: asset.originalPath, assetId: asset.id, galleryId: item.id, reason: "review-original" }]);
           await repo.replaceGalleryTags(tx, item.id, body.tagIds);
           await repo.updateAssetStorage(tx, item.assetId, {
             originalPath: permanentKey!,
@@ -259,6 +280,7 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
             expiresAt: null
           });
         }
+        if (item.objectKey) await queueTargets(tx, [{ backend: assetStorage.backend, key: item.objectKey, assetId: asset.id, galleryId: item.id, reason: "review-pending" }]);
         await repo.writeAuditLog(tx, {
           actorUserId: admin.id,
           action: `gallery.${body.decision}`,
@@ -271,15 +293,17 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       if (!changed) return reply.code(409).send({ error: "该作品已被审核或撤回，请刷新列表" });
       committed = true;
     } finally {
-      // A failed copy/transaction leaves the pending record and source intact.
-      if (!committed && permanentKey) {
-        await assetStorage.delete(permanentKey).catch((error) => request.log.warn({ err: error }, "Could not remove unused gallery copy"));
+      if (permanentKey) {
+        const tasks = await appDb.transaction(async tx => {
+          await tx.execute("DELETE FROM gallery_review_copies WHERE object_key = ?", [permanentKey]);
+          if (committed) return [];
+          return queueTargets(tx, [{ backend: assetStorage.backend, key: permanentKey, assetId: item.assetId, galleryId: item.id, reason: "unused-review-copy" }]);
+        });
+        await runCleanupTasks(appDb, assetStorage, tasks);
       }
     }
     // Retain personal originals for in-flight readers/withdrawal; R2's temporary lifecycle can reclaim its copies.
     // Do not delete/rebuild thumbnails while moving an original into permanent gallery storage.
-    if (item.objectKey) await assetStorage.delete(item.objectKey)
-      .catch((error) => request.log.warn({ err: error }, "Could not remove reviewed pending object"));
     const reviewed = await repo.findGallery(appDb, item.id);
     if (!reviewed) return reply.code(409).send({ error: "作品已被撤回，请刷新列表" });
     return serializeGalleryItem(appDb, reviewed);

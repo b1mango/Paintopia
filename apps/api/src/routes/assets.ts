@@ -4,7 +4,9 @@ import { z } from "zod";
 import * as repo from "../db/repository.js";
 import type { ServerContext } from "../server/context.js";
 import { personalAssetExpiry, personalAssetKey } from "../services/assetRetention.js";
-import { deleteStoredAsset, detectUploadedImageMimeType, galleryDisplayKey, listAssets, listGalleryItems, readStoredAsset, serializeAsset } from "../services/assets.js";
+import { detectUploadedImageMimeType, listAssets, listGalleryItems, readStoredAsset, serializeAsset } from "../services/assets.js";
+import { assetTargets, queueTargets, runCleanupTasks } from "../services/assetCleanup.js";
+import { HttpRequestError } from "../services/requestError.js";
 import { decodedImageDimensions, invalidateImageCapabilities } from "../services/imageCapabilities.js";
 import { stripImageResultMetadata } from "../services/imageGeneration.js";
 import { assetDownloadFileName, sendAssetDisplay, sendAssetImage, sendAssetThumbnail, storeAssetThumbnail } from "./assetDelivery.js";
@@ -89,19 +91,17 @@ export function registerAssetsRoutes(app: FastifyInstance, ctx: ServerContext) {
   app.delete("/api/assets/:id", { preHandler: ctx.requireAuth }, async (request, reply) => {
     const user = (request as AuthedRequest).user;
     const { id } = idParamSchema.parse(request.params);
-    const asset = await repo.findAsset(appDb, id);
-
-    if (!asset || (asset.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "资产不存在" });
-    }
-    const galleryItem = await repo.findGalleryByAsset(appDb, id);
-    if (galleryItem?.status === "approved") {
-      return reply.code(409).send({ error: "请先从画廊移除该图片，再删除资产" });
-    }
-    await repo.deleteAsset(appDb, id, asset.userId);
-    if (galleryItem?.objectKey) await assetStorage.delete(galleryItem.objectKey);
-    if (galleryItem) await assetStorage.delete(galleryDisplayKey(galleryItem.id));
-    await deleteStoredAsset(appDb, assetStorage, asset);
+    const tasks = await appDb.transaction(async tx => {
+      const asset = await repo.lockAsset(tx, id);
+      if (!asset || (asset.userId !== user.id && user.role !== "admin")) throw new HttpRequestError(404, "资产不存在");
+      const item = await repo.findGalleryByAsset(tx, id);
+      if (item?.status === "approved") throw new HttpRequestError(409, "请先从画廊移除该图片，再删除资产");
+      const targets = assetTargets(assetStorage.backend, asset, item, "asset-deleted");
+      const ids = await queueTargets(tx, targets);
+      await repo.deleteAsset(tx, id, asset.userId);
+      return ids;
+    });
+    await runCleanupTasks(appDb, assetStorage, tasks);
     return reply.code(204).send();
   });
 
