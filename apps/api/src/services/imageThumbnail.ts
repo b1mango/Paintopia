@@ -4,7 +4,7 @@ const THUMBNAIL_MAX_EDGE = 640;
 const DISPLAY_MAX_EDGE = 2560;
 
 export async function createImageThumbnail(bytes: Buffer, maxEdge = THUMBNAIL_MAX_EDGE): Promise<Buffer> {
-  return sharp(bytes, { failOn: "none" })
+  return sharp(bytes, { failOn: "none", page: 0, pages: 1 })
     .rotate()
     .resize({
       width: maxEdge,

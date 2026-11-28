@@ -1,6 +1,7 @@
 import { observeImageRequests, type UpstreamRequestSnapshot } from "./requestSnapshot.js";
 import { normalizeImageProviderConfig, type ImageProviderConfig } from "@paintopia/shared";
 import { Buffer } from "node:buffer";
+import { image26OutputParams, isImage26Model, modelImageCapabilities } from "../services/imageParams.js";
 
 export type ImageGenerationInput = {
   prompt: string;
@@ -49,7 +50,7 @@ export async function callImageProvider(
   fetchImpl: FetchLike = fetch
 ): Promise<ImageGenerationResult> {
   const provider = normalizeImageProviderConfig(config);
-  validateProviderQuality(provider, input.params);
+  validateImageProviderRequest(provider, input.params);
   fetchImpl = observeImageRequests(fetchImpl, provider.apiKey, input.onRequest);
   let result: ImageGenerationResult;
   if (provider.mode === "generations") {
@@ -71,7 +72,8 @@ export async function callImageProviderStream(
   fetchImpl: FetchLike = fetch
 ): Promise<ImageGenerationResult> {
   const provider = normalizeImageProviderConfig(config);
-  validateProviderQuality(provider, input.params);
+  validateImageProviderRequest(provider, input.params);
+  if (input.params.output_format === "gif") throw new Error("GIF 输出不支持上游流式响应");
   fetchImpl = observeImageRequests(fetchImpl, provider.apiKey, input.onRequest);
   if (provider.imageCapabilities?.supportsStreaming === false) throw new Error("此渠道已禁用流式响应");
   if (provider.mode === "generations") {
@@ -113,6 +115,7 @@ async function callImagesEndpoint(
     n: Number(input.params.n ?? 1)
   };
   appendImageResolutionValue(provider, body, input.params);
+  appendImage26OutputParams(provider, body, input.params);
 
   const raw = await retryTransientImageRequest(() => (
     postJson(fetchImpl, openAiUrl(provider.baseUrl, "images/generations"), provider.apiKey, body, input.signal)
@@ -135,9 +138,10 @@ async function callImageEditsEndpoint(
   const form = new FormData();
   form.append("model", provider.model);
   form.append("prompt", input.prompt);
-  const dimensions: Record<string, unknown> = {};
-  appendImageResolutionValue(provider, dimensions, input.params);
-  for (const [key, value] of Object.entries(dimensions)) appendOptionalFormValue(form, key, value);
+  const fields: Record<string, unknown> = {};
+  appendImageResolutionValue(provider, fields, input.params);
+  appendImage26OutputParams(provider, fields, input.params);
+  for (const [key, value] of Object.entries(fields)) appendOptionalFormValue(form, key, value);
   appendOptionalFormValue(form, "quality", input.params.quality ?? "high");
   appendOptionalFormValue(form, "n", input.params.n);
   appendOptionalFormValue(form, "mask", input.params.mask);
@@ -291,6 +295,7 @@ async function callImagesEndpointStream(
     partial_images: normalizePartialImageCount(input.params.partialImages)
   };
   appendImageResolutionValue(provider, body, input.params);
+  appendImage26OutputParams(provider, body, input.params);
   return postJsonStream(
     fetchImpl,
     openAiUrl(provider.baseUrl, "images/generations"),
@@ -664,17 +669,29 @@ function appendImageResolutionValue(
   target: Record<string, unknown>,
   params: Record<string, unknown>
 ) {
-  const capability = provider.imageCapabilities;
-  const sizeField = capability?.sizeField === undefined ? "size" : capability.sizeField;
-  const resolutionField = capability?.resolutionField === undefined ? "resolution" : capability.resolutionField;
+  const capability = modelImageCapabilities(provider.model, provider.imageCapabilities);
+  const sizeField = capability.sizeField === undefined ? "size" : capability.sizeField;
+  const resolutionField = capability.resolutionField === undefined ? "resolution" : capability.resolutionField;
   if (sizeField) appendOptionalObjectValue(target, sizeField, imageSizeForRequest(params));
   if (resolutionField) appendOptionalObjectValue(target, resolutionField, imageResolutionForRequest(params));
   appendOptionalObjectValue(target, "background", params.background);
 }
 
-function validateProviderQuality(provider: ImageProviderConfig, params: Record<string, unknown>) {
+function appendImage26OutputParams(provider: ImageProviderConfig, target: Record<string, unknown>, params: Record<string, unknown>) {
+  if (!isImage26Model(provider.model)) return;
+  for (const [key, value] of Object.entries(image26OutputParams(params))) {
+    appendOptionalObjectValue(target, key, value);
+  }
+}
+
+function validateImageProviderRequest(provider: ImageProviderConfig, params: Record<string, unknown>) {
+  const image26 = isImage26Model(provider.model);
+  if (params.output_format === "gif" && !image26) throw new Error("GIF 输出仅支持 GPT Image 2.6 Flare 和 Sunburst");
+  if (image26 && provider.mode !== "generations" && provider.mode !== "edits") {
+    throw new Error("GPT Image 2.6 需要使用 Images 生成或编辑接口");
+  }
   const quality = String(params.quality ?? "high");
-  const allowed = provider.imageCapabilities?.qualities;
+  const allowed = modelImageCapabilities(provider.model, provider.imageCapabilities).qualities;
   if (allowed?.length && !allowed.includes(quality)) throw new Error("渠道不支持质量 " + quality + "，允许值：" + allowed.join(", "));
 }
 

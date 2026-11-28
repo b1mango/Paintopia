@@ -3,6 +3,41 @@ import { callImageProvider, callImageProviderStream } from "../src/providers/ima
 import { callTextProvider } from "../src/providers/textProvider";
 
 describe("image provider adapter", () => {
+  it.each([
+    ["gpt-image-2.6-flare", "generations"],
+    ["gpt-image-2.6-sunburst", "edits"]
+  ] as const)("maps GPT Image 2.6 parameters for %s via %s", async (model, mode) => {
+    const fetchImpl = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: "R0lGODlh" }] })));
+    const config = { id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model, mode, maxConcurrency: 1 };
+    const fields = { size: "512x512", quality: "xhigh", complexity: "medium", background: "opaque", output_format: "gif", frame_count: 8, frame_duration_ms: 2300, n: 1 };
+    const params = { ...fields, resolution: "1K", ...(mode === "edits" ? { image: new Blob(["reference"], { type: "image/png" }) } : {}) };
+    const result = await callImageProvider(config, { prompt: "misty valley", params }, fetchImpl);
+
+    expect(fetchImpl.mock.calls[0]![0]).toBe(`https://example.com/v1/images/${mode}`);
+    const body = fetchImpl.mock.calls[0]![1]?.body;
+    if (body instanceof FormData) {
+      expect(mode).toBe("edits");
+      const { image, ...formFields } = Object.fromEntries(body);
+      expect(image).toBeInstanceOf(Blob);
+      expect(formFields).toEqual({ model, prompt: "misty valley", ...Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, String(value)])) });
+    } else {
+      expect(mode).toBe("generations");
+      expect(JSON.parse(String(body))).toEqual({ model, prompt: "misty valley", ...fields });
+    }
+    expect(result.images).toEqual([{ b64Json: "R0lGODlh" }]);
+  });
+
+  it.each([
+    [{ output_format: "gif", frame_count: 17 }, "frame_count"],
+    [{ output_format: "gif", frame_duration_ms: 10 }, "frame_duration_ms"],
+    [{ output_format: "png", frame_count: 4 }, "仅支持 GIF"],
+    [{ output_format: "gif", mask: new Blob(["mask"]) }, "不支持蒙版"]
+  ])("rejects invalid GIF parameters before the upstream call", async (params, message) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(callImageProvider({ id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model: "gpt-image-2.6-flare", mode: "generations", maxConcurrency: 1 }, { prompt: "misty valley", params }, fetchImpl)).rejects.toThrow(message);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it("calls OpenAI-compatible image generation endpoints", async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: "abc123" }]

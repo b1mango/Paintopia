@@ -113,6 +113,7 @@ export function addDays(value: Date, days: number) {
 export function storageExtension(mimeType: string) {
   if (mimeType === "image/jpeg") return "jpg";
   if (mimeType === "image/webp") return "webp";
+  if (mimeType === "image/gif") return "gif";
   return "png";
 }
 
@@ -138,6 +139,8 @@ export function approvedGalleryKey(galleryItemId: string, sourceKey: string) {
 }
 
 export function imageMimeType(bytes: Buffer) {
+  const signature = bytes.toString("latin1", 0, 6);
+  if (signature === "GIF87a" || signature === "GIF89a") return "image/gif";
   if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
     return "image/webp";
   }

@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { AppDatabase, DatabaseValue } from "../db/database.js";
 import { findAsset, writeAuditLog, type AssetRecord } from "../db/repository.js";
 import type { AssetStorage } from "../services/assetStorage.js";
+import { storageExtension } from "../services/assets.js";
 import { createImageThumbnail } from "../services/imageThumbnail.js";
 
 import { serializeCuratedPrompt, type CuratedPromptRecord } from "../services/curatedPrompts.js";
@@ -45,7 +46,7 @@ export function registerCuratedPromptRoutes(app: FastifyInstance, options: {
     const text = body.text ?? asset.prompt;
     const content = contentSchema.parse({ title: body.title ?? Array.from(text).slice(0, 24).join(""), text, description: body.description ?? null, tags: body.tags ?? [] });
     const id = nanoid();
-    const extension = asset.mimeType === "image/jpeg" ? "jpg" : asset.mimeType === "image/webp" ? "webp" : "png";
+    const extension = storageExtension(asset.mimeType);
     // Separate permanent originals and thumbnails survive personal-asset expiration/deletion.
     const objectKey = "permanent/curated/" + id + "." + extension;
     const thumbKey = "permanent/curated/" + id + "-thumb.webp";

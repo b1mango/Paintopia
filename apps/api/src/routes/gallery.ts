@@ -99,7 +99,8 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       if (!asset) return reply.code(404).send({ error: "画廊图片不存在" });
       return sendAssetImage(reply, appDb, assetStorage, asset);
     }
-    return sendStorageObject(reply, assetStorage, item.objectKey, "image/png");
+    const mimeType = item.objectKey.endsWith(".gif") ? "image/gif" : "image/png";
+    return sendStorageObject(reply, assetStorage, item.objectKey, mimeType);
   });
 
   app.get("/api/gallery/:id/download", { preHandler: ctx.requireAuth }, async (request, reply) => {
@@ -126,6 +127,9 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     const item = await repo.findGallery(appDb, id);
     if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
       return reply.code(404).send({ error: "画廊图片不存在" });
+    }
+    if (item.objectKey?.endsWith(".gif")) {
+      return sendStorageObject(reply, assetStorage, item.objectKey, "image/gif");
     }
     const asset = await repo.findAsset(appDb, item.assetId);
     if (asset && await assetStorage.head(assetDisplayKey(asset.id))) {

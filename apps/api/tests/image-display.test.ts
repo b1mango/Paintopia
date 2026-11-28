@@ -67,6 +67,78 @@ it("stores a rotated, resized and transparent display alongside each generated i
   } finally { await app.close(); }
 });
 
+it("preserves the GIF from the upstream response and uses only its first frame for thumbnails", async () => {
+  const { app, db, storage, headers } = await setup();
+  try {
+    const width = 16;
+    const height = 16;
+    const frames = Buffer.alloc(width * height * 3 * 2);
+    for (let offset = 0; offset < frames.length; offset += 3) {
+      frames[offset < frames.length / 2 ? offset : offset + 2] = 255;
+    }
+    const gif = await sharp(frames, { raw: { width, height: height * 2, channels: 3, pageHeight: height } })
+      .gif({ delay: [100, 200] }).toBuffer();
+    expect(await sharp(gif).metadata()).toMatchObject({ format: "gif", pages: 2, delay: [100, 200] });
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: gif.toString("base64") }] })));
+    vi.stubGlobal("fetch", fetcher);
+    const put = vi.spyOn(storage, "put");
+    const provider = await app.inject({ method: "POST", url: "/api/admin/providers", headers: headers.owner, payload: { kind: "image", name: "Mock", baseUrl: "https://mock.example", apiKey: "mock", model: "gpt-image-2.6-flare,gpt-image-2.6-sunburst,gpt-image-2", mode: "generations", imageCapabilities: { supportsStreaming: true, sizeField: "image_size", resolutionField: "resolution" } } });
+    expect(provider.statusCode).toBe(201);
+    const capabilities = await app.inject({ url: "/api/image-capabilities", headers: headers.alice });
+    for (const model of ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
+      expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model, imageCapabilities: expect.objectContaining({ qualities: ["auto", "low", "medium", "high", "xhigh", "max"], sizeField: "size", resolutionField: null }) }));
+    }
+    expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model: "gpt-image-2", imageCapabilities: { supportsStreaming: true, sizeField: "image_size", resolutionField: "resolution" } }));
+
+    const generation = await app.inject({ method: "POST", url: "/api/generate/stream", headers: headers.alice, payload: { providerId: provider.json().id, prompt: "lake", params: { model: "gpt-image-2.6-sunburst", size: "512x512", quality: "low", output_format: "gif", frame_count: 2 } } });
+    expect(generation.statusCode).toBe(200);
+    const events = generation.body.trim().split("\n").map(line => JSON.parse(line));
+    expect(events.at(-1), generation.body).toMatchObject({ type: "completed" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const upstreamBody = JSON.parse(String(fetcher.mock.calls[0]![1]?.body));
+    expect(upstreamBody).toMatchObject({ size: "512x512", output_format: "gif" });
+    expect(upstreamBody).not.toHaveProperty("stream");
+    expect(upstreamBody).not.toHaveProperty("image_size");
+    expect(upstreamBody).not.toHaveProperty("resolution");
+    const asset = events.at(-1).result.assets[0];
+    expect(asset.params).toMatchObject({ actualWidth: width, actualHeight: height });
+    const stored = await repo.findAsset(db, asset.id);
+    expect(stored).toMatchObject({ mimeType: "image/gif", originalPath: expect.stringMatching(/\.gif$/) });
+    expect(put).toHaveBeenCalledWith(stored!.originalPath, gif, "image/gif");
+    expect(await storage.head(`thumbnails/${asset.id}-display.webp`)).toBeUndefined();
+
+    const thumb = await app.inject({ url: asset.thumbnailUrl, headers: headers.alice });
+    expect(thumb.statusCode).toBe(200);
+    expect(thumb.headers["content-type"]).toBe("image/webp");
+    const decoded = sharp(thumb.rawPayload, { animated: true });
+    expect(await decoded.metadata()).toMatchObject({ width, height });
+    const pixels = await decoded.raw().toBuffer();
+    expect(pixels[0]).toBeGreaterThan(200);
+    expect(pixels[2]).toBeLessThan(40);
+
+    const submission = await app.inject({ method: "POST", url: `/api/assets/${asset.id}/gallery`, headers: headers.alice });
+    expect(submission.statusCode).toBe(201);
+    const galleryId = submission.json().id;
+    const approval = await app.inject({ method: "PATCH", url: `/api/admin/gallery-review/${galleryId}`, headers: headers.owner, payload: { decision: "approve", tagIds: ["illustration"] } });
+    expect(approval.statusCode, approval.body).toBe(200);
+    expect((await repo.findGallery(db, galleryId))?.objectKey).toMatch(/\.gif$/);
+
+    for (const [url, auth] of [
+      [asset.displayUrl, headers.alice],
+      [`/api/assets/${asset.id}/download`, headers.alice],
+      [`/api/gallery/${galleryId}/image`, headers.bob],
+      [`/api/gallery/${galleryId}/display`, headers.bob],
+      [`/api/gallery/${galleryId}/download`, headers.bob]
+    ] as const) {
+      const response = await app.inject({ url, headers: auth });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers["content-type"]).toBe("image/gif");
+      expect(response.rawPayload).toEqual(gif);
+      if (url.endsWith("/download")) expect(response.headers["content-disposition"]).toMatch(/^attachment; filename=".+\.gif"$/);
+    }
+  } finally { await app.close(); }
+});
+
 it("preserves the successful original and display when thumbnail storage fails", async () => {
   const { app, storage, headers } = await setup();
   try {

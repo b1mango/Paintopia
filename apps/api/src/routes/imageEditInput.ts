@@ -120,6 +120,12 @@ export async function parseImageEditRequest(
   appendRequestParam(params, "background", firstField(fields, "background"));
   appendRequestParam(params, "quality", firstField(fields, "quality") ?? "high");
   appendRequestParam(params, "n", Number(firstField(fields, "n") ?? 1));
+  appendRequestParam(params, "output_format", firstField(fields, "output_format"));
+  appendRequestParam(params, "complexity", firstField(fields, "complexity"));
+  const frameCount = firstField(fields, "frame_count");
+  const frameDuration = firstField(fields, "frame_duration_ms");
+  if (frameCount !== undefined) params.frame_count = Number(frameCount);
+  if (frameDuration !== undefined) params.frame_duration_ms = Number(frameDuration);
 
   return {
     prompt,

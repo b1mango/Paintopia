@@ -333,15 +333,17 @@ export async function generateImagesWithProvider(
   };
   const generatedImages: GeneratedProviderImage[] = [];
   const normalizedMode = normalizeImageProviderConfig(provider).mode;
+  const supportsPreview = params.output_format !== "gif" && requestedImageCount === 1
+    && provider.imageCapabilities?.supportsStreaming === true && normalizedMode !== "edits" && normalizedMode !== "chat_completions";
   const stage = (value: ImageGenerationStage["stage"], message: string) => options.onStage?.({
     type: "stage", stage: value, message, providerName: provider.name, model: provider.model
   });
   stage("requesting", "正在向接口提交生图请求");
-  stage("waiting", provider.imageCapabilities?.supportsStreaming !== true || normalizedMode === "chat_completions" || normalizedMode === "edits" || requestedImageCount > 1
-    ? "当前调用不提供过程预览，等待最终图片"
-    : "等待上游生成图片；若接口提供过程预览，将在收到后显示");
+  stage("waiting", supportsPreview
+    ? "等待上游生成图片；若接口提供过程预览，将在收到后显示"
+    : "当前调用不提供过程预览，等待最终图片");
 
-  if (options.onPartialImage && requestedImageCount === 1 && provider.imageCapabilities?.supportsStreaming === true && normalizedMode !== "edits" && normalizedMode !== "chat_completions") {
+  if (options.onPartialImage && supportsPreview) {
     try {
       const result = await timedImageProviderCall(metrics, provider, "single", 1, (onRequest) => (
         callImageProviderStream(provider, {
@@ -656,11 +658,13 @@ export async function persistGeneratedImages(
       });
     let thumbPath: string | null = null;
     if (thumbnail) {
-      // 高清预览只为观画提速；失败不影响已付费的原图，/display 首次访问时会再生成
-      try {
-        await assetStorage.put(assetDisplayKey(assetId), await createImageDisplay(bytes), "image/webp");
-      } catch (error) {
-        console.warn("Paintopia display generation failed", error instanceof Error ? error.message : error);
+      if (mimeType !== "image/gif") {
+        // 高清预览只为观画提速；失败不影响已付费的原图，/display 首次访问时会再生成
+        try {
+          await assetStorage.put(assetDisplayKey(assetId), await createImageDisplay(bytes), "image/webp");
+        } catch (error) {
+          console.warn("Paintopia display generation failed", error instanceof Error ? error.message : error);
+        }
       }
       try {
         const key = assetThumbnailKey(assetId);

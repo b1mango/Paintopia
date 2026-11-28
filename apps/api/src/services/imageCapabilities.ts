@@ -3,7 +3,7 @@ import sharp from "sharp";
 import { type AppDatabase } from "../db/database.js";
 import * as repo from "../db/repository.js";
 import { safeJsonParse } from "./assets.js";
-import { imageRequestResolution } from "./imageParams.js";
+import { imageRequestResolution, modelImageCapabilities } from "./imageParams.js";
 
 type ImageCapabilityAssetRow = {
   providerId: string;
@@ -43,7 +43,7 @@ async function configuredImageCapabilities(appDb: AppDatabase) {
       providerName: provider.name,
       mode: provider.mode,
       model,
-      imageCapabilities: provider.imageCapabilities ?? {},
+      imageCapabilities: modelImageCapabilities(model, provider.imageCapabilities),
       resolutions: tierResolution ? [tierResolution] : verifiedImageResolutions(observedByProvider.get(provider.id))
     };
   }));
