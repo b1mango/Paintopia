@@ -70,7 +70,7 @@ export function registerMediaFeed(app: FastifyInstance, db: AppDatabase, guard: 
     const joins = kind === "assets" ? "LEFT JOIN gallery_items g ON g.asset_id = m.id" : "LEFT JOIN assets a ON a.id = m.asset_id";
     const fields = kind === "assets"
       ? "m.size_bytes,m.params_json,m.expires_at,m.thumb_path,g.id AS gallery_id,g.status AS gallery_status"
-      : "m.asset_id,m.title,m.status,m.rejection_reason,m.reviewed_at,a.params_json,a.thumb_path";
+      : "m.asset_id,m.title,m.status,m.rejection_reason,m.reviewed_at,a.params_json";
     const rows = await db.query<MediaFeedRow>(`SELECT m.id,m.user_id,m.prompt,m.created_at,u.email,${fields}
       FROM ${table} m JOIN users u ON u.id = m.user_id ${joins}
       WHERE ${conditions.join(" AND ")} ORDER BY m.created_at DESC,m.id DESC LIMIT ?`, values);
@@ -87,7 +87,7 @@ export function registerMediaFeed(app: FastifyInstance, db: AppDatabase, guard: 
         id: row.id, prompt: row.prompt, createdAt: new Date(Number(row.created_at)).toISOString(),
         width: Number(params.actualWidth) || null, height: Number(params.actualHeight) || null,
         thumbnailUrl: `/api/${kind}/${row.id}/thumbnail`,
-        thumbnailEdgeUrl: row.thumb_path ? createMediaEdgeUrl(row.thumb_path, now) : null,
+        thumbnailEdgeUrl: row.thumb_path ? createMediaEdgeUrl(row.thumb_path, "image/webp", now) : null,
         thumbnailEdgeExpiresAt: mediaEdgeClientExpiry(now),
         displayUrl: `/api/${kind}/${row.id}/display`,
         imageUrl: `/api/${kind}/${row.id}/${kind === "assets" ? "original" : "image"}`

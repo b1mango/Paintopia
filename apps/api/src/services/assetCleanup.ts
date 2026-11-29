@@ -4,14 +4,14 @@ import path from "node:path";
 import type { AppDatabase, DatabaseExecutor } from "../db/database.js";
 import * as repo from "../db/repository.js";
 import { createAssetStorage, localFiles, type AssetStorage } from "./assetStorage.js";
-import { assetDisplayKey, assetThumbnailKey, galleryDisplayKey } from "./assets.js";
+import { assetDisplayKey, assetThumbnailKey, galleryDisplayKey, galleryThumbnailKey } from "./assets.js";
 
 type Backend = AssetStorage["backend"];
 type Target = { backend: Backend; key: string; assetId: string; galleryId: string | null; reason: string };
 export type CleanupTask = Target & { id: string; state: string; attempts: number; lastError: string | null };
 
 export function galleryTargets(backend: Backend, gallery: repo.GalleryItemRecord, reason: string): Target[] {
-  return [gallery.objectKey, galleryDisplayKey(gallery.id), `thumbnails/gallery-${gallery.id}.webp`, `thumbnails/gallery-${gallery.id}-320.webp`]
+  return [gallery.objectKey, galleryDisplayKey(gallery.id), galleryThumbnailKey(gallery.id, false), galleryThumbnailKey(gallery.id, true)]
     .filter((key): key is string => key !== null)
     .map(key => ({ backend, key, assetId: gallery.assetId, galleryId: gallery.id, reason }));
 }
@@ -47,9 +47,9 @@ const references = `SELECT original_path AS key FROM assets UNION ALL SELECT thu
   UNION ALL SELECT 'thumbnails/' || id || '-320.webp' FROM assets
   UNION ALL SELECT 'thumbnails/' || id || '-display.webp' FROM assets
   UNION ALL SELECT object_key FROM gallery_items UNION ALL SELECT object_key FROM gallery_review_copies
-  UNION ALL SELECT 'thumbnails/gallery-' || id || '.webp' FROM gallery_items WHERE object_key IS NOT NULL
-  UNION ALL SELECT 'thumbnails/gallery-' || id || '-320.webp' FROM gallery_items WHERE object_key IS NOT NULL
-  UNION ALL SELECT 'thumbnails/gallery-' || id || '-display.webp' FROM gallery_items WHERE object_key IS NOT NULL
+  UNION ALL SELECT 'thumbnails/gallery-' || id || '-clean.webp' FROM gallery_items WHERE object_key IS NOT NULL
+  UNION ALL SELECT 'thumbnails/gallery-' || id || '-clean-320.webp' FROM gallery_items WHERE object_key IS NOT NULL
+  UNION ALL SELECT 'thumbnails/gallery-' || id || '-clean-display.webp' FROM gallery_items WHERE object_key IS NOT NULL
   UNION ALL SELECT object_key FROM curated_prompts UNION ALL SELECT thumb_key FROM curated_prompts`;
 
 export async function orphanCandidates(db: AppDatabase, storage: AssetStorage) {

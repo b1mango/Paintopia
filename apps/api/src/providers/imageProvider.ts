@@ -503,6 +503,10 @@ class ImageProviderHttpError extends Error {
   }
 }
 
+export function providerDiagnostic(error: unknown) {
+  return error instanceof ImageProviderHttpError ? `渠道 HTTP ${error.statusCode}` : "渠道调用失败";
+}
+
 async function postJson(fetchImpl: FetchLike, url: string, apiKey: string, body: unknown, signal?: AbortSignal): Promise<any> {
   let response: Response;
   try {
@@ -859,14 +863,11 @@ function findImages(value: unknown, root: unknown = value): ImageGenerationResul
   const images: ImageGenerationResult["images"] = [];
   walk(value, (entry) => {
     const metadata = withImageMetadata({}, root, entry);
-    if (typeof entry.b64_json === "string") {
-      images.push({ ...metadata, b64Json: entry.b64_json });
-    }
-    if (typeof entry.result === "string" && entry.type === "image_generation_call") {
-      images.push({ ...metadata, b64Json: entry.result });
-    }
-    if (typeof entry.image_base64 === "string") {
-      images.push({ ...metadata, b64Json: entry.image_base64 });
+    const encoded = [entry.b64_json, entry.image_base64, entry.type === "image_generation_call" ? entry.result : undefined]
+      .find((value): value is string => typeof value === "string" && Boolean(value));
+    if (encoded) {
+      images.push({ ...metadata, b64Json: encoded });
+      return;
     }
     const urls = [
       typeof entry.url === "string" ? entry.url : undefined,
@@ -874,7 +875,7 @@ function findImages(value: unknown, root: unknown = value): ImageGenerationResul
       typeof entry.image_url === "string" ? entry.image_url : undefined
     ];
     for (const url of urls) {
-      if (url && url.startsWith("http") && typeof entry.b64_json !== "string" && typeof entry.image_base64 !== "string") {
+      if (url && url.startsWith("http")) {
         images.push({ ...metadata, url });
       }
     }

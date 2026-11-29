@@ -75,7 +75,7 @@ it("invalidates observed sizes after new images finish generation", async () => 
   } finally { await app.close(); }
 });
 
-it("signs gallery and history thumbnails only after visibility checks without touching storage", async () => {
+it("does not sign private asset thumbnails in the gallery feed or touch storage while listing", async () => {
   vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL","https://media.example.test");
   vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY","fixture-signing-key");
   const { app, db, storage, headers, admin } = await setup();
@@ -93,9 +93,8 @@ it("signs gallery and history thumbnails only after visibility checks without to
       const response=await app.inject({url,headers:otherHeaders});expect(response.statusCode).toBe(200);
       const items=url.includes("media-feed")?response.json().items:response.json();
       expect(items.map((v:{id:string})=>v.id)).toEqual(["public"]);
-      expect(new URL(items[0].thumbnailEdgeUrl,"https://paintopia.test").searchParams.get("key")).toBe("thumbnails/public.webp");
-      expect(items[0].thumbnailEdgeExpiresAt).toBeGreaterThan(Date.now()+100000);
-      expect(Number(new URL(items[0].thumbnailEdgeUrl,"https://paintopia.test").searchParams.get("expires"))*1000).toBeLessThanOrEqual(Date.now()+240000);
+      expect(items[0].thumbnailEdgeUrl ?? null).toBeNull();
+      expect(items[0].thumbnailUrl).toBe("/api/gallery/public/thumbnail");
     }
     for(const url of ["/api/assets","/api/assets?scope=mine&page=1&pageSize=20"]){
       const response=await app.inject({url,headers});expect(response.statusCode).toBe(200);

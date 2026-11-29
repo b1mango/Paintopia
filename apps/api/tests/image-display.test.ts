@@ -8,6 +8,7 @@ import type { AppDatabase } from "../src/db/database.js";
 import * as repo from "../src/db/repository.js";
 import type { AssetStorage } from "../src/services/assetStorage.js";
 import { createSession } from "../src/services/authService.js";
+import { createGalleryCopy, validateImageDecode } from "../src/services/imageThumbnail.js";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -234,8 +235,8 @@ it("enforces gallery visibility and caches a surviving gallery copy", async () =
     const image = await sharp({ create: { width: 1200, height: 800, channels: 3, background: "green" } }).png().toBuffer();
     await insertAsset(db, storage, "source", "alice", image);
     await storage.delete("temporary/alice/source.png");
-    await storage.put("gallery/item.png", image, "image/png");
-    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','pending','gallery/item.png',1)");
+    await storage.put("gallery/item-clean.png", image, "image/png");
+    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','pending','gallery/item-clean.png',1)");
     const read = vi.spyOn(storage, "read");
     const put = vi.spyOn(storage, "put");
     expect((await app.inject({ url: "/api/gallery/item/display" })).statusCode).toBe(401);
@@ -245,7 +246,7 @@ it("enforces gallery visibility and caches a surviving gallery copy", async () =
     const first = await app.inject({ url: "/api/gallery/item/display", headers: headers.alice });
     expect(first.statusCode).toBe(200);
     expect(await sharp(first.rawPayload).metadata()).toMatchObject({ format: "webp", width: 1200, height: 800 });
-    expect(put.mock.calls[0]![0]).toBe("thumbnails/gallery-item-display.webp");
+    expect(put.mock.calls[0]![0]).toBe("thumbnails/gallery-item-clean-display.webp");
     const second = await app.inject({ url: "/api/gallery/item/display", headers: headers.owner });
     expect(second.rawPayload).toEqual(first.rawPayload);
     expect(put).toHaveBeenCalledTimes(1);
@@ -260,7 +261,38 @@ it("enforces gallery visibility and caches a surviving gallery copy", async () =
   } finally { await app.close(); }
 });
 
-it("generates the gallery preview from the asset when there is no gallery copy", async () => {
+it("uses metadata-free gallery copies for review and download, without changing the private original", async () => {
+  const { app, db, storage, headers } = await setup();
+  try {
+    const original = await sharp({ create: { width: 40, height: 30, channels: 3, background: "green" } })
+      .withExif({ IFD0: { Artist: "Private artist" } })
+      .withXmp('<x:xmpmeta xmlns:x="adobe:ns:meta/">private metadata</x:xmpmeta>').png().toBuffer();
+    const originalMetadata = await sharp(original).metadata();
+    expect(originalMetadata.exif).toBeDefined();
+    expect(originalMetadata.xmp).toBeDefined();
+    await insertAsset(db, storage, "source", "alice", original);
+    const submit = await app.inject({ method: "POST", url: "/api/assets/source/gallery", headers: headers.alice });
+    expect(submit.statusCode).toBe(201);
+    const id = submit.json().id;
+    const preview = await app.inject({ url: `/api/gallery/${id}/image`, headers: headers.owner });
+    expect(preview.statusCode).toBe(200);
+    const metadata = await sharp(preview.rawPayload).metadata();
+    expect(metadata.exif).toBeUndefined();
+    expect(metadata.xmp).toBeUndefined();
+
+    const approve = await app.inject({ method: "PATCH", url: `/api/admin/gallery-review/${id}`, headers: headers.owner,
+      payload: { decision: "approve", tagIds: ["illustration"] } });
+    expect(approve.statusCode).toBe(200);
+    const download = await app.inject({ url: `/api/gallery/${id}/download`, headers: headers.bob });
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload).toEqual(preview.rawPayload);
+    expect((await app.inject({ url: "/api/assets/source/original", headers: headers.alice })).rawPayload).toEqual(original);
+    expect((await app.inject({ method: "DELETE", url: "/api/assets/source/gallery", headers: headers.alice })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/api/assets/source/original", headers: headers.alice })).rawPayload).toEqual(original);
+  } finally { await app.close(); }
+});
+
+it("migrates an approved NULL key from the original, then serves its sanitized derivatives", async () => {
   const { app, db, storage, headers } = await setup();
   try {
     const image = await sharp({ create: { width: 100, height: 80, channels: 3, background: "red" } }).png().toBuffer();
@@ -268,21 +300,127 @@ it("generates the gallery preview from the asset when there is no gallery copy",
     await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,created_at) VALUES ('item','source','alice','lake','lake','approved',1)");
     const response = await app.inject({ url: "/api/gallery/item/display", headers: headers.bob });
     expect(response.statusCode).toBe(200);
-    expect(await storage.read("thumbnails/source-display.webp")).toEqual(response.rawPayload);
-    expect(await storage.head("thumbnails/gallery-item-display.webp")).toBeUndefined();
+    expect(await repo.findGallery(db, "item")).toMatchObject({ objectKey: "gallery/item-clean.png" });
+    expect((await app.inject({ url: "/api/gallery/item/thumbnail?size=320", headers: headers.bob })).statusCode).toBe(200);
+    expect(await storage.head("thumbnails/source-display.webp")).toBeUndefined();
+    expect(await storage.read("thumbnails/gallery-item-clean-display.webp")).toEqual(response.rawPayload);
+    expect(await storage.read("temporary/alice/source.png")).toEqual(image);
   } finally { await app.close(); }
 });
 
-it("uses stored asset previews in the gallery and signs R2 display delivery", async () => {
+it("migrates a legacy published key once under concurrent reads and queues only the unreferenced source", async () => {
+  const { app, db, storage, headers } = await setup();
+  try {
+    const image = await sharp({ create: { width: 40, height: 30, channels: 3, background: "green" } })
+      .withExif({ IFD0: { Artist: "Private artist" } }).png().toBuffer();
+    await insertAsset(db, storage, "source", "alice", image);
+    await storage.put("gallery/legacy.png", image, "image/png");
+    await db.execute(`INSERT INTO gallery_items(id, asset_id, user_id, title, prompt, status, object_key, created_at)
+      VALUES ('item','source','alice','lake','lake','approved','gallery/legacy.png',1)`);
+    const put = vi.spyOn(storage, "put");
+    const [original, download] = await Promise.all(["image", "download"].map(kind =>
+      app.inject({ url: `/api/gallery/item/${kind}`, headers: headers.bob })
+    ));
+    expect([original!.statusCode, download!.statusCode]).toEqual([200, 200]);
+    expect(original!.rawPayload).toEqual(download!.rawPayload);
+    expect((await sharp(original!.rawPayload).metadata()).exif).toBeUndefined();
+    expect(await repo.findGallery(db, "item")).toMatchObject({ objectKey: "gallery/item-clean.png" });
+    expect(put).toHaveBeenCalledExactlyOnceWith("gallery/item-clean.png", original!.rawPayload, "image/png");
+    expect(await db.query("SELECT object_key FROM asset_cleanup_tasks WHERE reason = 'gallery-copy-migrated'")).toEqual([
+      { object_key: "gallery/legacy.png" }
+    ]);
+    expect(await storage.read("gallery/item-clean.png")).toEqual(original!.rawPayload);
+  } finally { await app.close(); }
+});
+
+it("dry-runs and pages through old copies without migrating or deleting a key still used by an asset", async () => {
+  const { app, db, storage, headers } = await setup();
+  try {
+    const image = await sharp({ create: { width: 40, height: 30, channels: 3, background: "green" } }).png().toBuffer();
+    await insertAsset(db, storage, "source", "alice", image, { originalPath: "gallery/legacy.png" });
+    await insertAsset(db, storage, "second", "alice", image);
+    await db.execute(`INSERT INTO gallery_items(id, asset_id, user_id, title, prompt, status, object_key, created_at) VALUES
+      ('item','source','alice','lake','lake','approved','gallery/legacy.png',1),
+      ('second','second','alice','lake','lake','pending',NULL,1)`);
+    const backfill = (payload: object, actor = headers.owner) => app.inject({
+      method: "POST", url: "/api/admin/gallery-copy-backfill", headers: actor, payload
+    });
+    const read = vi.spyOn(storage, "read");
+    const put = vi.spyOn(storage, "put");
+    expect((await backfill({}, headers.bob)).statusCode).toBe(403);
+    const preview = await backfill({ limit: 1 });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.json()).toMatchObject({ dryRun: true, scanned: 1, candidates: 1, migrated: 0, nextAfterId: "item" });
+    expect(await repo.findGallery(db, "item")).toMatchObject({ objectKey: "gallery/legacy.png" });
+    expect(read).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect((await backfill({ dryRun: false, limit: 1 })).json()).toMatchObject({ migrated: 1, nextAfterId: "item" });
+    expect((await backfill({ dryRun: false, limit: 1, afterId: "item" })).json()).toMatchObject({ migrated: 1, nextAfterId: null });
+    expect(await db.query("SELECT object_key FROM asset_cleanup_tasks WHERE reason = 'gallery-copy-migrated'")).toEqual([]);
+    expect(await storage.read("gallery/legacy.png")).toEqual(image);
+    expect(await repo.findGallery(db, "second")).toMatchObject({ objectKey: "pending/alice/second-clean.png" });
+  } finally { await app.close(); }
+});
+
+it("approves an old pending copy directly and returns 404 when no source remains", async () => {
+  const { app, db, storage, headers } = await setup();
+  try {
+    const image = await sharp({ create: { width: 40, height: 30, channels: 3, background: "green" } })
+      .withExif({ IFD0: { Artist: "Private artist" } }).png().toBuffer();
+    await insertAsset(db, storage, "source", "alice", image);
+    await storage.put("pending/alice/item.png", image, "image/png");
+    await db.execute(`INSERT INTO gallery_items(id, asset_id, user_id, title, prompt, status, object_key, created_at)
+      VALUES ('item','source','alice','lake','lake','pending','pending/alice/item.png',1)`);
+    expect((await app.inject({ url: "/api/gallery/item/image", headers: headers.bob })).statusCode).toBe(404);
+    const approve = await app.inject({ method: "PATCH", url: "/api/admin/gallery-review/item", headers: headers.owner,
+      payload: { decision: "approve", tagIds: ["illustration"] } });
+    expect(approve.statusCode).toBe(200);
+    const published = await app.inject({ url: "/api/gallery/item/image", headers: headers.bob });
+    expect(published.statusCode).toBe(200);
+    expect((await sharp(published.rawPayload).metadata()).exif).toBeUndefined();
+    expect(await repo.findGallery(db, "item")).toMatchObject({ status: "approved", objectKey: expect.stringMatching(/^gallery\/item-.+-clean\.png$/) });
+    const asset = (await repo.findAsset(db, "source"))!;
+    await db.execute("UPDATE gallery_items SET object_key = 'gallery/missing.png' WHERE id = 'item'");
+    await storage.delete(asset.originalPath);
+    expect((await app.inject({ url: "/api/gallery/item/image", headers: headers.bob })).statusCode).toBe(404);
+  } finally { await app.close(); }
+});
+
+it.each(["jpeg", "webp"] as const)("strips %s orientation metadata and preserves the intended display orientation", async format => {
+  const source = await sharp({ create: { width: 40, height: 30, channels: 3, background: "green" } })
+    .withMetadata({ orientation: 6 }).toFormat(format).toBuffer();
+  const copy = await createGalleryCopy(source, `image/${format}`);
+  const metadata = await sharp(copy).metadata();
+  expect(metadata).toMatchObject({ width: 30, height: 40 });
+  expect(metadata.exif).toBeUndefined();
+  if (format === "jpeg") expect(metadata.chromaSubsampling).toBe("4:4:4");
+  else expect(await sharp(copy).raw().toBuffer()).toEqual(await sharp(source).autoOrient().raw().toBuffer());
+});
+
+it("decodes and preserves all 16 frames of a 2048-square GIF", async () => {
+  const side = 2048;
+  const frameCount = 16;
+  const gif = await sharp({ create: { width: side, height: side * frameCount, pageHeight: side, channels: 3, background: "blue" } })
+    .gif({ delay: Array(frameCount).fill(80), keepDuplicateFrames: true }).toBuffer();
+  expect(await validateImageDecode(gif, "image/gif")).toEqual({ width: side, height: side });
+  const copy = await createGalleryCopy(gif, "image/gif");
+  expect(await sharp(copy, { animated: true }).metadata()).toMatchObject({ pages: frameCount, pageHeight: side, width: side });
+}, 20_000);
+
+it("generates gallery previews from the publication copy and signs R2 display delivery", async () => {
   const { app, db, storage, headers } = await setup();
   try {
     const image = await sharp({ create: { width: 100, height: 80, channels: 3, background: "red" } }).png().toBuffer();
     const display = await sharp(image).webp().toBuffer();
     await insertAsset(db, storage, "source", "alice", image);
     await storage.put("thumbnails/source-display.webp", display, "image/webp");
-    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','approved','gallery/item.png',1)");
-    expect((await app.inject({ url: "/api/gallery/item/display", headers: headers.bob })).rawPayload).toEqual(display);
-    expect(await storage.head("thumbnails/gallery-item-display.webp")).toBeUndefined();
+    const published = await sharp({ create: { width: 80, height: 60, channels: 3, background: "blue" } }).png().toBuffer();
+    await storage.put("gallery/item-clean.png", published, "image/png");
+    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','approved','gallery/item-clean.png',1)");
+    const preview = await app.inject({ url: "/api/gallery/item/display", headers: headers.bob });
+    expect(preview.statusCode).toBe(200);
+    expect(await sharp(preview.rawPayload).metadata()).toMatchObject({ width: 80, height: 60 });
+    expect(await storage.read("thumbnails/gallery-item-clean-display.webp")).toEqual(preview.rawPayload);
     storage.backend = "r2";
     vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL", "https://media.example");
     vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY", "test-signing-key");
@@ -304,12 +442,12 @@ it("cleans up a gallery preview when its item is withdrawn", async () => {
   try {
     const image = await sharp({ create: { width: 20, height: 10, channels: 3, background: "white" } }).png().toBuffer();
     await insertAsset(db, storage, "source", "alice", image);
-    await storage.put("pending/alice/item.png", image, "image/png");
-    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','pending','pending/alice/item.png',1)");
+    await storage.put("pending/alice/item-clean.png", image, "image/png");
+    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source','alice','lake','lake','pending','pending/alice/item-clean.png',1)");
     expect((await app.inject({ url: "/api/gallery/item/display", headers: headers.alice })).statusCode).toBe(200);
-    expect(await storage.head("thumbnails/gallery-item-display.webp")).toBeDefined();
+    expect(await storage.head("thumbnails/gallery-item-clean-display.webp")).toBeDefined();
     expect((await app.inject({ method: "DELETE", url: "/api/assets/source/gallery", headers: headers.alice })).statusCode).toBe(200);
-    expect(await storage.head("thumbnails/gallery-item-display.webp")).toBeUndefined();
+    expect(await storage.head("thumbnails/gallery-item-clean-display.webp")).toBeUndefined();
   } finally { await app.close(); }
 });
 
@@ -318,11 +456,11 @@ it("deletes personal and gallery display variants and preserves protected assets
   try {
     const image = await sharp({ create: { width: 20, height: 10, channels: 3, background: "white" } }).png().toBuffer();
     await insertAsset(db, storage, "delete", "alice", image);
-    await storage.put("pending/alice/item.png", image, "image/png");
-    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','delete','alice','lake','lake','pending','pending/alice/item.png',1)");
-    for (const key of ["thumbnails/delete-display.webp", "thumbnails/delete-320.webp", "thumbnails/gallery-item-display.webp"]) await storage.put(key, image, "image/webp");
+    await storage.put("pending/alice/item-clean.png", image, "image/png");
+    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','delete','alice','lake','lake','pending','pending/alice/item-clean.png',1)");
+    for (const key of ["thumbnails/delete-display.webp", "thumbnails/delete-320.webp", "thumbnails/gallery-item-clean-display.webp"]) await storage.put(key, image, "image/webp");
     expect((await app.inject({ method: "DELETE", url: "/api/assets/delete", headers: headers.alice })).statusCode).toBe(204);
-    for (const key of ["thumbnails/delete-display.webp", "thumbnails/delete-320.webp", "thumbnails/gallery-item-display.webp"]) expect(await storage.head(key)).toBeUndefined();
+    for (const key of ["thumbnails/delete-display.webp", "thumbnails/delete-320.webp", "thumbnails/gallery-item-clean-display.webp"]) expect(await storage.head(key)).toBeUndefined();
     await insertAsset(db, storage, "expired", "alice", image, { expiresAt: new Date(1) });
     await insertAsset(db, storage, "protected", owner, image, { expiresAt: new Date(1), originalPath: `permanent/${owner}/protected.png` });
     for (const id of ["expired", "protected"]) await storage.put(`thumbnails/${id}-display.webp`, image, "image/webp");

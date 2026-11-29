@@ -2,7 +2,7 @@ import { type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type AppDatabase } from "../db/database.js";
 import * as repo from "../db/repository.js";
-import { cleanupTransientReferenceAssets, readStoredAsset } from "../services/assets.js";
+import { cleanupTransientReferenceAssets, detectUploadedImageMimeType, readStoredAsset } from "../services/assets.js";
 import { type AssetStorage } from "../services/assetStorage.js";
 import {
   type UserRecord
@@ -36,13 +36,8 @@ export async function parseImageEditRequest(
       transientAssetIds: z.array(z.string().min(1)).max(MAX_EDIT_REFERENCE_IMAGES).default([])
     }).parse(request.body);
     const allAssetIds = [...body.assetIds, ...body.transientAssetIds];
+    assertReferenceImageCount(allAssetIds, 0);
     try {
-      if (allAssetIds.length === 0) {
-        throw new HttpRequestError(400, "图生图需要至少一张参考图");
-      }
-      if (allAssetIds.length > MAX_EDIT_REFERENCE_IMAGES) {
-        throw new HttpRequestError(400, "参考图最多 " + MAX_EDIT_REFERENCE_IMAGES + " 张");
-      }
       const assetImages = await loadAssetReferenceImages(appDb, assetStorage, user, allAssetIds);
       assertReferenceImageTotalSize(assetImages);
       return {
@@ -63,7 +58,7 @@ export async function parseImageEditRequest(
     }
   }
 
-  const fields: Record<string, string[]> = {};
+  const fields: Record<string, string[]> = Object.create(null);
   const uploadedImages: Blob[] = [];
   const referenceSources: string[] = [];
   const parts = request.parts();
@@ -73,14 +68,13 @@ export async function parseImageEditRequest(
       if (part.fieldname !== "image") {
         continue;
       }
-      if (!ALLOWED_EDIT_IMAGE_MIME_TYPES.has(part.mimetype)) {
-        throw new HttpRequestError(415, "参考图只支持 PNG、JPEG 或 WebP");
-      }
       if (uploadedImages.length >= MAX_EDIT_REFERENCE_IMAGES) {
         throw new HttpRequestError(400, `参考图最多 ${MAX_EDIT_REFERENCE_IMAGES} 张`);
       }
       const buffer = await part.toBuffer();
-      uploadedImages.push(new Blob([new Uint8Array(buffer)], { type: part.mimetype }));
+      const mimeType = detectUploadedImageMimeType(buffer);
+      if (!mimeType) throw new HttpRequestError(415, "参考图只支持 PNG、JPEG 或 WebP");
+      uploadedImages.push(new Blob([new Uint8Array(buffer)], { type: mimeType }));
       assertReferenceImageTotalSize(uploadedImages);
       referenceSources.push("upload");
       continue;
@@ -100,14 +94,9 @@ export async function parseImageEditRequest(
   const prompt = imagePromptSchema.parse(firstField(fields, "prompt"));
 
   const assetIds = collectAssetIds(fields);
+  assertReferenceImageCount(assetIds, uploadedImages.length);
   const assetImages = await loadAssetReferenceImages(appDb, assetStorage, user, assetIds);
   const images = [...assetImages, ...uploadedImages];
-  if (images.length === 0) {
-    throw new HttpRequestError(400, "图生图需要至少一张参考图");
-  }
-  if (images.length > MAX_EDIT_REFERENCE_IMAGES) {
-    throw new HttpRequestError(400, `参考图最多 ${MAX_EDIT_REFERENCE_IMAGES} 张`);
-  }
   assertReferenceImageTotalSize(images);
 
   const params: Record<string, unknown> = {};
@@ -139,6 +128,13 @@ export async function parseImageEditRequest(
     assetIds,
     transientAssetIds: []
   };
+}
+
+function assertReferenceImageCount(assetIds: string[], uploadedCount: number) {
+  const count = assetIds.length + uploadedCount;
+  if (count === 0) throw new HttpRequestError(400, "图生图需要至少一张参考图");
+  if (count > MAX_EDIT_REFERENCE_IMAGES) throw new HttpRequestError(400, `参考图最多 ${MAX_EDIT_REFERENCE_IMAGES} 张`);
+  if (new Set(assetIds).size !== assetIds.length) throw new HttpRequestError(400, "参考图不能重复选择");
 }
 
 function assertReferenceImageTotalSize(images: Blob[]) {
@@ -176,9 +172,6 @@ async function loadAssetReferenceImages(
   user: UserRecord,
   assetIds: string[]
 ): Promise<Blob[]> {
-  if (new Set(assetIds).size !== assetIds.length) {
-    throw new HttpRequestError(400, "参考图不能重复选择");
-  }
   const assets = await mapWithConcurrency(assetIds, 4, async (assetId) => {
     const asset = await repo.findAsset(appDb, assetId);
     if (!asset || asset.status !== "ready" || (asset.userId !== user.id && user.role !== "admin")) {
@@ -201,8 +194,6 @@ export const MAX_EDIT_REFERENCE_IMAGES = 16;
 export const MAX_EDIT_REFERENCE_IMAGE_BYTES = 20 * 1024 * 1024;
 
 const MAX_EDIT_REFERENCE_TOTAL_BYTES = 50 * 1024 * 1024;
-
-const ALLOWED_EDIT_IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export const MAX_PROMPT_LENGTH = 20_000;
 

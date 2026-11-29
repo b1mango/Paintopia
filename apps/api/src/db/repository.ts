@@ -625,13 +625,11 @@ export async function insertAssets(db: AppDatabase, assets: AssetRecord[]): Prom
 
 export async function completeAssetUpload(
   db: DatabaseExecutor,
-  id: string,
-  sizeBytes: number,
-  mimeType: string
+  asset: AssetRecord
 ): Promise<void> {
   await db.execute(`
-    UPDATE assets SET status = 'ready', size_bytes = ?, mime_type = ? WHERE id = ?
-  `, [sizeBytes, mimeType, id]);
+    UPDATE assets SET status = 'ready', original_path = ?, size_bytes = ?, mime_type = ?, params_json = ? WHERE id = ?
+  `, [asset.originalPath, asset.sizeBytes, asset.mimeType, asset.paramsJson, asset.id]);
 }
 
 export async function updateAssetThumbnail(
@@ -692,6 +690,12 @@ export async function findGalleryByAsset(db: DatabaseExecutor, assetId: string):
 export async function findGallery(db: DatabaseExecutor, id: string): Promise<GalleryItemRecord | undefined> {
   const row = await db.queryOne<any>(`SELECT ${galleryColumns} FROM gallery_items WHERE id = ?`, [id]);
   return row ? normalizeGallery(row) : undefined;
+}
+
+export async function listGalleryCopyCandidates(db: DatabaseExecutor, afterId: string, limit: number): Promise<GalleryItemRecord[]> {
+  const rows = await db.query<any>(`SELECT ${galleryColumns} FROM gallery_items
+    WHERE id > ? AND status IN ('approved', 'pending') ORDER BY id LIMIT ?`, [afterId, limit]);
+  return rows.map(normalizeGallery);
 }
 
 export async function insertGallery(db: DatabaseExecutor, item: GalleryItemRecord): Promise<number> {

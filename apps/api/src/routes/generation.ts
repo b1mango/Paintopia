@@ -12,12 +12,12 @@ import {
   type UserRecord
 } from "../services/authService.js";
 import { imageResolutionFromModelId } from "../services/imageCapabilities.js";
-import { filterImageProvidersByResolution, formatImageProviderFailures, generateImagesWithProvider, getImageProviders, ImageGenerationStage, imageOutputMetrics, ImageProviderRunError, ImageProviderRunMetrics, imageRequestModel, InsufficientQuotaError, markImageProviderHealthy, markImageProviderUnhealthy, normalizeImageRequestParams, persistGeneratedImages, shouldCooldownImageProviderError, summarizeFailedImageRuns, withImageRuntimeMetrics } from "../services/imageGeneration.js";
+import { filterImageProvidersByResolution, generateImagesWithProvider, getImageProviders, ImageGenerationStage, imageOutputMetrics, ImageProviderRunError, ImageProviderRunMetrics, imageRequestModel, InsufficientQuotaError, markImageProviderHealthy, markImageProviderUnhealthy, normalizeImageRequestParams, persistGeneratedImages, shouldCooldownImageProviderError, summarizeFailedImageRuns, withImageRuntimeMetrics } from "../services/imageGeneration.js";
 import { getRequestedImageCount, imageRequestResolution } from "../services/imageParams.js";
 import { calculateImageGenerationQuotaCost, consumeImageGenerationQuota, getUserQuota } from "../services/quota.js";
-import { HttpRequestError } from "../services/requestError.js";
+import { generationFailure, HttpRequestError, serviceError, serviceErrors } from "../services/requestError.js";
 import { allowUserAction, AuthedRequest } from "./authHelpers.js";
-import { ImageEditRequestInput, parseImageEditRequest } from "./imageEditInput.js";
+import { parseImageEditRequest } from "./imageEditInput.js";
 import { clientRequestIdSchema, generationSchema, GENERATION_REQUEST_RATE_LIMIT, IMAGE_GENERATION_RATE_LIMIT } from "./schemas.js";
 
 export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContext) {
@@ -25,6 +25,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
   const executeImageGeneration = async (
     user: UserRecord,
     body: z.infer<typeof generationSchema>,
+    requestId: string,
     onPartialImage?: (partial: ImageGenerationPartial) => void,
     onStage?: (event: ImageGenerationStage) => void
   ) => {
@@ -46,7 +47,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
     const resolutionSelection = await filterImageProvidersByResolution(providerSelection.providers, requestedResolution);
     providerSelection.skipped.push(...resolutionSelection.skipped);
     const providers = resolutionSelection.providers;
-    body.params = { ...body.params, providerId: providers[0]?.id ?? null, providerName: providers[0]?.name ?? null, model: providers[0]?.model ?? requestedModel };
+    body.params = { ...body.params, requestId, providerId: providers[0]?.id ?? null, providerName: providers[0]?.name ?? null, model: providers[0]?.model ?? requestedModel };
     const quotaCost = await calculateImageGenerationQuotaCost(appDb, body.params);
 
     if (providerSelection.providers.length > 0 && providers.length === 0) {
@@ -59,40 +60,35 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
         providerId: body.providerId ?? null,
         status: "failed",
         prompt: body.prompt,
-        paramsJson: JSON.stringify(body.params),
-        error: "No enabled image provider is configured.",
+        paramsJson: JSON.stringify({ ...body.params, errorCode: "PROVIDER_UNAVAILABLE" }),
+        error: serviceErrors.PROVIDER_UNAVAILABLE,
         createdAt: now,
         updatedAt: now
       });
 
       return {
         statusCode: 503,
-        payload: {
-          jobId,
-          error: providerSelection.skipped.length > 0
-            ? `当前没有可用图像接口：${providerSelection.skipped.join("；")}`
-            : "请先在管理员控制面板配置生图 Provider"
-        }
+        payload: { jobId, ...serviceError("PROVIDER_UNAVAILABLE", requestId) }
       };
     }
 
     const currentQuota = await getUserQuota(appDb, user.id);
     if (currentQuota < quotaCost) {
-      const error = new InsufficientQuotaError(quotaCost, currentQuota);
+      const failure = serviceError("QUOTA_INSUFFICIENT", requestId);
       await repo.insertGenerationJob(appDb, {
         id: jobId,
         userId: user.id,
         providerId: providers[0]?.id ?? null,
         status: "failed",
         prompt: body.prompt,
-        paramsJson: JSON.stringify(body.params),
-        error: error.message,
+        paramsJson: JSON.stringify({ ...body.params, errorCode: failure.code }),
+        error: failure.error,
         createdAt: now,
         updatedAt: now
       });
       return {
         statusCode: 402,
-        payload: { jobId, error: error.message, quotaCost, remainingQuota: currentQuota }
+        payload: { jobId, ...failure, quotaCost, remainingQuota: currentQuota }
       };
     }
 
@@ -108,7 +104,6 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
       updatedAt: now
     });
 
-    const errors: string[] = [];
     const providerRunMetrics: ImageProviderRunMetrics[] = [];
     try {
       if (!await repo.reserveImageQuota(appDb, user.id, jobId, quotaCost)) throw new InsufficientQuotaError(quotaCost, await getUserQuota(appDb, user.id));
@@ -176,8 +171,8 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
           }
         } catch (error) {
           if (persistedAssets.length > 0) {
-            const warning = "图片已保存，但本站结算失败，本次不计费；请在我的资产查看。";
-            await repo.updateGenerationJob(appDb, jobId, { status: "failed", error: warning });
+            const warning = serviceErrors.IMAGE_SETTLEMENT_FAILED;
+            await repo.updateGenerationJob(appDb, jobId, { status: "failed", error: warning, paramsJson: JSON.stringify({ ...body.params, errorCode: "IMAGE_SETTLEMENT_FAILED" }) });
             return { statusCode: 200, payload: { jobId, provider: { id: provider.id, name: provider.name }, quotaCost: 0, remainingQuota: await getUserQuota(appDb, user.id) + quotaCost, assets: persistedAssets.map(asset => ({ ...asset, params: { ...asset.params, resolutionWarning: warning } })) } };
           }
           if (upstreamCompleted) throw error;
@@ -191,28 +186,26 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
           if (shouldCooldownImageProviderError(message)) {
             markImageProviderUnhealthy(imageProviderHealth, provider.id, message);
           }
-          errors.push(`${provider.name}: ${message}`);
         }
       }
 
-      throw new Error(formatImageProviderFailures(errors, providerSelection.skipped));
+      throw new Error("No images saved");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Image generation failed";
+      const failure = serviceError(error instanceof InsufficientQuotaError ? "QUOTA_INSUFFICIENT" : "IMAGE_GENERATION_FAILED", requestId);
       await repo.updateGenerationJob(appDb, jobId, {
         status: "failed",
         paramsJson: JSON.stringify(withImageRuntimeMetrics(
-          body.params,
-          summarizeFailedImageRuns(providerRunMetrics, message),
-          { failure: message }
+          { ...body.params, errorCode: failure.code },
+          summarizeFailedImageRuns(providerRunMetrics)
         )),
-        error: message
+        error: failure.error
       });
       if (error instanceof InsufficientQuotaError) {
         return {
           statusCode: 402,
           payload: {
             jobId,
-            error: message,
+            ...failure,
             quotaCost,
             remainingQuota: error.remainingQuota
           }
@@ -220,7 +213,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
       }
       return {
         statusCode: 502,
-        payload: { jobId, error: message }
+        payload: { jobId, ...failure }
       };
     } finally { await repo.refundImageQuota(appDb, user.id, jobId); }
   };
@@ -242,14 +235,14 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
 
     const assets = await repo.listGenerationJobAssets(appDb, user.id, job.id);
     if (job.status === "failed" && assets.length === 0) {
-      return { status: "failed", error: job.error ?? "图像生成失败" };
+      return { status: "failed", ...generationFailure(safeJsonParse(job.paramsJson), request.id) };
     }
     return {
       status: "succeeded",
       jobId: job.id,
       assets: await Promise.all(assets.map(asset => serializeAsset(appDb, asset, user.email))),
       remainingQuota: await getUserQuota(appDb, user.id),
-      ...(job.status === "failed" ? { warning: job.error ?? "图片已保存，但生成任务未正常完成。" } : {})
+      ...(job.status === "failed" ? { warning: serviceErrors.IMAGE_SETTLEMENT_FAILED } : {})
     };
   });
 
@@ -260,7 +253,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
     if (contentSafety.findMatch([body.prompt])) {
       return reply.code(422).send({ error: "提示词包含不允许的内容，请修改后重试" });
     }
-    const result = await executeImageGeneration(user, body);
+    const result = await executeImageGeneration(user, body, request.id);
     return reply.code(result.statusCode).send(result.payload);
   });
 
@@ -278,7 +271,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
       }
     };
 
-    void executeImageGeneration(user, body, (partial) => {
+    void executeImageGeneration(user, body, request.id, (partial) => {
       sendEvent({
         type: "preview",
         b64Json: partial.b64Json,
@@ -290,13 +283,13 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
         sendEvent({ type: "completed", result: result.payload });
         return;
       }
-      const error = "error" in result.payload ? String(result.payload.error) : "图像生成失败";
-      sendEvent({ type: "error", statusCode: result.statusCode, error });
+      sendEvent({ type: "error", statusCode: result.statusCode, requestId: request.id, ...result.payload });
     }).catch((error) => {
       sendEvent({
         type: "error",
-        statusCode: error instanceof HttpRequestError ? error.statusCode : 500,
-        error: error instanceof Error ? error.message : "图像生成失败"
+        ...(error instanceof HttpRequestError && error.statusCode < 500
+          ? { statusCode: error.statusCode, error: error.message, requestId: request.id }
+          : { statusCode: 500, ...serviceError("INTERNAL_ERROR", request.id) })
       });
     }).finally(() => {
       output.end();
@@ -312,17 +305,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
   app.post("/api/generate/edit", { preHandler: ctx.requireAuth }, async (request, reply) => {
     const user = (request as AuthedRequest).user;
     if (!await allowUserAction(appDb, request, reply, "image-generation", IMAGE_GENERATION_RATE_LIMIT)) return;
-    let editInput: ImageEditRequestInput;
-    try {
-      editInput = await parseImageEditRequest(appDb, assetStorage, request, user);
-    } catch (error) {
-      if (error instanceof z.ZodError) throw error;
-      if (error instanceof HttpRequestError) {
-        return reply.code(error.statusCode).send({ error: error.message });
-      }
-      const message = error instanceof Error ? error.message : "图生图请求解析失败";
-      return reply.code(400).send({ error: message });
-    }
+    const editInput = await parseImageEditRequest(appDb, assetStorage, request, user);
     if (contentSafety.findMatch([editInput.prompt])) {
       await cleanupTransientReferenceAssets(appDb, assetStorage, user.id, editInput.transientAssetIds);
       return reply.code(422).send({ error: "提示词包含不允许的内容，请修改后重试" });
@@ -369,35 +352,33 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
           providerId: editInput.providerId ?? null,
           status: "failed",
           prompt: editInput.prompt,
-          paramsJson: JSON.stringify(persistedParams),
-          error: "No enabled image edit provider is configured.",
+          paramsJson: JSON.stringify({ ...persistedParams, requestId: request.id, errorCode: "PROVIDER_UNAVAILABLE" }),
+          error: serviceErrors.PROVIDER_UNAVAILABLE,
           createdAt: now,
           updatedAt: now
         });
 
         return reply.code(503).send({
           jobId,
-          error: providerSelection.skipped.length > 0
-            ? `当前图生图接口都在自动冷却中：${providerSelection.skipped.join("；")}`
-            : "请先在管理员控制面板配置支持 images/edits 的图像 Provider"
+          ...serviceError("PROVIDER_UNAVAILABLE", request.id)
         });
       }
 
       const currentQuota = await getUserQuota(appDb, user.id);
       if (currentQuota < quotaCost) {
-        const error = new InsufficientQuotaError(quotaCost, currentQuota);
+        const failure = serviceError("QUOTA_INSUFFICIENT", request.id);
         await repo.insertGenerationJob(appDb, {
           id: jobId,
           userId: user.id,
           providerId: providers[0]?.id ?? null,
           status: "failed",
           prompt: editInput.prompt,
-          paramsJson: JSON.stringify(persistedParams),
-          error: error.message,
+          paramsJson: JSON.stringify({ ...persistedParams, requestId: request.id, errorCode: failure.code }),
+          error: failure.error,
           createdAt: now,
           updatedAt: now
         });
-        return reply.code(402).send({ jobId, error: error.message, quotaCost, remainingQuota: currentQuota });
+        return reply.code(402).send({ jobId, ...failure, quotaCost, remainingQuota: currentQuota });
       }
 
       await repo.insertGenerationJob(appDb, {
@@ -412,7 +393,6 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
         updatedAt: now
       });
 
-      const errors: string[] = [];
       const providerRunMetrics: ImageProviderRunMetrics[] = [];
       try {
         if (!await repo.reserveImageQuota(appDb, user.id, jobId, quotaCost)) throw new InsufficientQuotaError(quotaCost, await getUserQuota(appDb, user.id));
@@ -474,8 +454,8 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
             }
           } catch (error) {
             if (persistedAssets.length > 0) {
-              const warning = "图片已保存，但本站结算失败，本次不计费；请在我的资产查看。";
-              await repo.updateGenerationJob(appDb, jobId, { status: "failed", error: warning });
+              const warning = serviceErrors.IMAGE_SETTLEMENT_FAILED;
+              await repo.updateGenerationJob(appDb, jobId, { status: "failed", error: warning, paramsJson: JSON.stringify({ ...persistedParams, requestId: request.id, errorCode: "IMAGE_SETTLEMENT_FAILED" }) });
               return { jobId, provider: { id: provider.id, name: provider.name }, quotaCost: 0, remainingQuota: await getUserQuota(appDb, user.id) + quotaCost, assets: persistedAssets.map(asset => ({ ...asset, params: { ...asset.params, resolutionWarning: warning } })) };
             }
             if (upstreamCompleted) throw error;
@@ -489,31 +469,29 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
             if (shouldCooldownImageProviderError(message)) {
               markImageProviderUnhealthy(imageProviderHealth, provider.id, message);
             }
-            errors.push(`${provider.name}: ${message}`);
           }
         }
 
-        throw new Error(formatImageProviderFailures(errors, providerSelection.skipped));
+        throw new Error("No images saved");
       } catch (error) {
-        const message = error instanceof Error ? error.message : "Image edit failed";
+        const failure = serviceError(error instanceof InsufficientQuotaError ? "QUOTA_INSUFFICIENT" : "IMAGE_GENERATION_FAILED", request.id);
         await repo.updateGenerationJob(appDb, jobId, {
           status: "failed",
           paramsJson: JSON.stringify(withImageRuntimeMetrics(
-            persistedParams,
-            summarizeFailedImageRuns(providerRunMetrics, message),
-            { failure: message }
+            { ...persistedParams, requestId: request.id, errorCode: failure.code },
+            summarizeFailedImageRuns(providerRunMetrics)
           )),
-          error: message
+          error: failure.error
         });
         if (error instanceof InsufficientQuotaError) {
           return reply.code(402).send({
             jobId,
-            error: message,
+            ...failure,
             quotaCost,
             remainingQuota: error.remainingQuota
           });
         }
-        return reply.code(502).send({ jobId, error: message });
+        return reply.code(502).send({ jobId, ...failure });
       } finally { await repo.refundImageQuota(appDb, user.id, jobId); }
     } finally {
       await cleanupTransientReferenceAssets(appDb, assetStorage, user.id, editInput.transientAssetIds);

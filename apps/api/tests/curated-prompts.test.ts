@@ -164,8 +164,8 @@ it("uses already-supported edge keys while origin fallback remains usable", asyn
   vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL", "https://media.test");
   vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY", "test-only-signing-key");
   const row = (await db.queryOne<CuratedPromptRecord>("SELECT * FROM curated_prompts WHERE id = ?", [curated.id]))!;
-  expect(createMediaEdgeUrl(row.object_key)).toMatch(/^\/edge\?/);
-  expect(createMediaEdgeUrl(row.thumb_key)).toMatch(/^\/edge\?/);
+  expect(createMediaEdgeUrl(row.object_key, row.mime_type)).toMatch(/^\/edge\?/);
+  expect(createMediaEdgeUrl(row.thumb_key, "image/webp")).toMatch(/^\/edge\?/);
   const item = (await get("/api/prompt-library?source=paintopia-curated", userCookie)).items[0];
   expect(new URL(item.coverUrl, "https://test.local").searchParams.get("key")).toBe(row.thumb_key);
   expect(new URL(item.imageUrl, "https://test.local").searchParams.get("key")).toBe(row.object_key);

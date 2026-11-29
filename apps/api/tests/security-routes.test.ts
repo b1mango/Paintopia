@@ -1,10 +1,11 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
 import type { AppDatabase } from "../src/db/database.js";
 import * as repo from "../src/db/repository.js";
+import { pngFixture } from "./imageFixtures.js";
 
 let tempDirs: string[] = [];
 
@@ -85,6 +86,66 @@ describe("public deployment safeguards", () => {
     } finally {
       await app.close();
     }
+  });
+
+  it.each([
+    { ids: Array.from({ length: 17 }, (_, index) => `asset-${index}`), upload: false, error: "参考图最多 16 张" },
+    { ids: Array.from({ length: 16 }, (_, index) => `asset-${index}`), upload: true, error: "参考图最多 16 张" },
+    { ids: ["same", "same"], upload: false, error: "参考图不能重复选择" }
+  ])("rejects multipart reference counts and duplicates before any asset lookup: $error", async ({ ids, upload, error }) => {
+    const { app, cookie } = await createAuthenticatedApp();
+    const findAsset = vi.spyOn(repo, "findAsset");
+    try {
+      const body = Buffer.concat([
+        Buffer.from(`--edit\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nreference\r\n--edit\r\nContent-Disposition: form-data; name="assetIds"\r\n\r\n${ids.join(",")}\r\n`),
+        ...(upload ? [Buffer.from('--edit\r\nContent-Disposition: form-data; name="image"; filename="ref.png"\r\nContent-Type: image/png\r\n\r\n'), await pngFixture(), Buffer.from("\r\n")] : []),
+        Buffer.from("--edit--\r\n")
+      ]);
+      const response = await app.inject({ method: "POST", url: "/api/generate/edit", headers: { cookie, "content-type": "multipart/form-data; boundary=edit" }, payload: body });
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error).toBe(error);
+      expect(findAsset).not.toHaveBeenCalled();
+    } finally { findAsset.mockRestore(); await app.close(); }
+  });
+
+  it("rejects a direct multipart file whose bytes are not an image", async () => {
+    const { app, cookie } = await createAuthenticatedApp();
+    try {
+      const response = await app.inject({ method: "POST", url: "/api/generate/edit", headers: { cookie, "content-type": "multipart/form-data; boundary=edit" },
+        payload: '--edit\r\nContent-Disposition: form-data; name="image"; filename="ref.png"\r\nContent-Type: image/png\r\n\r\nnot an image\r\n--edit--\r\n' });
+      expect(response.statusCode).toBe(415);
+    } finally { await app.close(); }
+  });
+
+  it("applies an account login limit across different clients and email casing", async () => {
+    const { app } = await createAuthenticatedApp();
+    try {
+      for (let index = 0; index <= 20; index++) {
+        const response = await app.inject({ method: "POST", url: "/api/auth/login", remoteAddress: `192.0.2.${index + 1}`,
+          payload: { email: index % 2 === 0 ? "ABSENT@example.test" : "absent@example.test", password: "incorrect" } });
+        expect(response.statusCode).toBe(index === 20 ? 429 : 401);
+      }
+      const response = await app.inject({ method: "POST", url: "/api/auth/login", remoteAddress: "192.0.2.21",
+        payload: { email: "unrelated@example.test", password: "incorrect" } });
+      expect(response.statusCode).toBe(401);
+    } finally { await app.close(); }
+  });
+
+  it("returns a stable response for unhandled server errors", async () => {
+    const { app, cookie } = await createAuthenticatedApp();
+    const db = (app as unknown as { paintopiaDb: AppDatabase }).paintopiaDb;
+    const query = db.query.bind(db);
+    const marker = "private-internal-diagnostic";
+    const failing = vi.spyOn(db, "query").mockImplementation((sql, params) => {
+      if (sql.includes("FROM assets")) return Promise.reject(new Error(marker));
+      return query(sql, params);
+    });
+    try {
+      const response = await app.inject({ url: "/api/assets", headers: { cookie } });
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toMatchObject({ code: "INTERNAL_ERROR", requestId: response.headers["x-request-id"] });
+      expect(response.body).not.toContain(marker);
+    } finally { failing.mockRestore(); await app.close(); }
   });
 });
 

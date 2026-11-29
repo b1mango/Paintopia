@@ -117,10 +117,11 @@ export function registerCuratedPromptRoutes(app: FastifyInstance, options: {
       const row = await db.queryOne<CuratedPromptRecord>("SELECT * FROM curated_prompts WHERE id = ?", [id]);
       if (!row) return reply.code(404).send({ error: "推荐提示词不存在" });
       const key = kind === "image" ? row.object_key : row.thumb_key;
+      const mimeType = kind === "image" ? row.mime_type : "image/webp";
       // Origin fallback intentionally avoids redirecting back to the edge that may have failed.
-      const url = await storage.createDownloadUrl(key, 300);
+      const url = await storage.createDownloadUrl(key, 300, undefined, mimeType);
       if (url) return reply.header("Cache-Control", "private, no-store").redirect(url);
-      return reply.header("Cache-Control", "private, max-age=60").type(kind === "image" ? row.mime_type : "image/webp").send(await storage.read(key));
+      return reply.header("Cache-Control", "private, max-age=60").type(mimeType).send(await storage.read(key));
     });
   }
 }

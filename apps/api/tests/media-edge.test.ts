@@ -9,19 +9,22 @@ afterEach(()=> {vi.unstubAllEnvs();vi.unstubAllGlobals();});
 it("authenticates before edge cache access, including warm cache, and bounds browser caching",async()=>{
   vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL","https://media.example.test");
   vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY","test-only-signing-key");
-  const match=vi.fn(async()=>new Response("thumb",{headers:{"Content-Type":"image/webp"}}));
+  const match=vi.fn(async()=>new Response("thumb",{headers:{"Content-Type":"application/octet-stream"}}));
   vi.stubGlobal("caches",{default:{match}});
   const env={MEDIA_SIGNING_KEY:"test-only-signing-key"};
-  const url=atWorker("thumbnails/a-320.webp");
-  expect(createMediaEdgeUrl("thumbnails/a-320.webp")).toMatch(/^\/edge\?key=thumbnails%2Fa-320\.webp&expires=\d+&signature=[0-9a-f]{64}$/);
-  expect((await worker.fetch(new Request(url),env,{})).status).toBe(200);
+  const url=atWorker("thumbnails/a-320.webp","image/webp");
+  expect(createMediaEdgeUrl("thumbnails/a-320.webp","image/webp")).toMatch(/^\/edge\?key=thumbnails%2Fa-320\.webp&expires=\d+&mimeType=image%2Fwebp&signature=[0-9a-f]{64}$/);
+  const cached = await worker.fetch(new Request(url),env,{});
+  expect(cached.status).toBe(200);
+  expect(cached.headers.get("content-type")).toBe("image/webp");
   expect(match).toHaveBeenCalledTimes(1);
   expect((await worker.fetch(new Request(url.replace("a-320","b-320")),env,{})).status).toBe(403);
-  const expired=atWorker("thumbnails/a-320.webp",Date.now()-300_000);
+  expect((await worker.fetch(new Request(url.replace("image%2Fwebp","image%2Fpng")),env,{})).status).toBe(403);
+  const expired=atWorker("thumbnails/a-320.webp","image/webp",Date.now()-300_000);
   expect((await worker.fetch(new Request(expired),env,{})).status).toBe(403);
   expect((await worker.fetch(new Request("https://media.example.test?key=thumbnails/a.webp"),env,{})).status).toBe(403);
   expect(match).toHaveBeenCalledTimes(1);
-  expect(createMediaEdgeUrl("temporary/config.json")).toBeNull();
+  expect(createMediaEdgeUrl("temporary/config.json","image/webp")).toBeNull();
   const response=await worker.fetch(new Request(url),env,{});
   const maxAge=Number(/max-age=(\d+)/.exec(response.headers.get("cache-control")!)![1]);
   expect(maxAge).toBeGreaterThanOrEqual(110);
@@ -31,11 +34,11 @@ it("keeps one signed URL per object within a two-minute window so browsers can r
   vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL","https://media.example.test");
   vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY","test-only-signing-key");
   const windowStart=Math.floor(Date.now()/120_000)*120_000;
-  const first=createMediaEdgeUrl("thumbnails/a.webp",windowStart+1_000)!;
-  expect(createMediaEdgeUrl("thumbnails/a.webp",windowStart+119_000)).toBe(first);
-  expect(createMediaEdgeUrl("thumbnails/a.webp",windowStart+121_000)).not.toBe(first);
+  const first=createMediaEdgeUrl("thumbnails/a.webp","image/webp",windowStart+1_000)!;
+  expect(createMediaEdgeUrl("thumbnails/a.webp","image/webp",windowStart+119_000)).toBe(first);
+  expect(createMediaEdgeUrl("thumbnails/a.webp","image/webp",windowStart+121_000)).not.toBe(first);
   for(const offset of [0,60_000,119_999]){
-    const now=windowStart+offset, expires=Number(new URL(atWorker("thumbnails/a.webp",now)).searchParams.get("expires"));
+    const now=windowStart+offset, expires=Number(new URL(atWorker("thumbnails/a.webp","image/webp",now)).searchParams.get("expires"));
     expect(expires-now/1000).toBeGreaterThan(120);
     expect(expires-now/1000).toBeLessThanOrEqual(240);
   }
@@ -46,7 +49,7 @@ it("streams original downloads, signs filenames, supports ranges and never cache
   vi.stubGlobal("caches",{default:{match:vi.fn(async()=>undefined),put}});
   const env={MEDIA_SIGNING_KEY:"test-only-signing-key",ASSETS:{head:vi.fn(async()=>({size:4,httpEtag:'"test"',httpMetadata:{contentType:"image/png"}})),get}};
   const tasks:Promise<unknown>[]=[];const ctx={waitUntil:(p:Promise<unknown>)=>tasks.push(p)};
-  const url=atWorker("permanent/user/image.png",Date.now(),"paintopia-image.png");
+  const url=atWorker("permanent/user/image.png","image/png",Date.now(),"paintopia-image.png");
   const full=await worker.fetch(new Request(url),env,ctx);
   expect(full.status).toBe(200);expect(full.headers.get("content-disposition")).toContain("paintopia-image.png");expect(full.headers.get("content-length")).toBe("4");
   expect(get).toHaveBeenCalledTimes(1);expect(env.ASSETS.head).not.toHaveBeenCalled();
@@ -56,19 +59,19 @@ it("streams original downloads, signs filenames, supports ranges and never cache
   expect((await worker.fetch(new Request(url,{headers:{Range:"bytes=9-10"}}),env,ctx)).status).toBe(416);
   const calls=get.mock.calls.length;expect((await worker.fetch(new Request(url,{method:"HEAD"}),env,ctx)).status).toBe(200);expect(get).toHaveBeenCalledTimes(calls);
   expect((await worker.fetch(new Request(url.replace("paintopia-image.png","other.png")),env,ctx)).status).toBe(403);
-  expect(createMediaEdgeUrl("temporary/user/config.json")).toBeNull();
+  expect(createMediaEdgeUrl("temporary/user/config.json","image/webp")).toBeNull();
 });
 
 it("keeps HEAD, If-Range, missing objects and attachment cache metadata semantics",async()=>{
   vi.stubEnv("PAINTOPIA_MEDIA_EDGE_URL","https://media.example.test");vi.stubEnv("PAINTOPIA_MEDIA_SIGNING_KEY","test-only-signing-key");
-  const metadata={size:4,httpEtag:'"version"',httpMetadata:{contentType:"image/webp"}};
+  const metadata={size:4,httpEtag:'"version"',httpMetadata:{contentType:"application/octet-stream"}};
   const head=vi.fn(async()=>metadata);
   const get=vi.fn(async(_key:string,options?:{range:{offset:number;length:number}})=>({...metadata,body:new Uint8Array(options?options.range.length:4)}));
   const put=vi.fn(async()=>{});
   vi.stubGlobal("caches",{default:{match:vi.fn(async()=>undefined),put}});
   const env={MEDIA_SIGNING_KEY:"test-only-signing-key",ASSETS:{head,get}};
   const tasks:Promise<unknown>[]=[];const ctx={waitUntil:(p:Promise<unknown>)=>tasks.push(p)};
-  const url=atWorker("thumbnails/a-320.webp",Date.now(),"image.webp");
+  const url=atWorker("thumbnails/a-320.webp","image/webp",Date.now(),"image.webp");
   const full=await worker.fetch(new Request(url),env,ctx);
   expect(head).not.toHaveBeenCalled();expect(get).toHaveBeenCalledTimes(1);
   expect(full.headers.get("etag")).toBe('"version"');expect(full.headers.get("content-type")).toBe("image/webp");

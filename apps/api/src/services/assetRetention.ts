@@ -45,10 +45,9 @@ export async function preservePermanentAsset(
 export async function preserveLockedAsset(
   tx: DatabaseExecutor, dataDir: string, storage: AssetStorage, asset: AssetRecord, gallery?: GalleryItemRecord
 ): Promise<void> {
-  const approved = gallery?.status === "approved";
   const extension = storageExtension(asset.mimeType);
-  const target = approved ? `gallery/${gallery.id}.${extension}` : `permanent/${asset.userId}/${asset.id}.${extension}`;
-  const source = approved && gallery.objectKey ? gallery.objectKey : asset.originalPath;
+  const target = `permanent/${asset.userId}/${asset.id}.${extension}`;
+  const source = asset.originalPath;
   let bytes: Buffer;
   if (asset.storageBackend === "local" && path.isAbsolute(source)) {
     const relative = path.relative(path.resolve(dataDir), path.resolve(source));
@@ -62,9 +61,7 @@ export async function preserveLockedAsset(
   if (!existing) await storage.put(target, bytes, asset.mimeType);
   if (digest(await storage.read(target)) !== digest(bytes)) throw new Error(`Permanent asset verification failed: ${asset.id}`);
   await updateAssetStorage(tx, asset.id, { originalPath: target, storageBackend: storage.backend, expiresAt: null });
-  if (approved) await tx.execute("UPDATE gallery_items SET object_key = ? WHERE id = ?", [target, gallery.id]);
-  const targets = [{ backend: asset.storageBackend, key: asset.originalPath }];
-  if (approved && gallery.objectKey && gallery.objectKey !== asset.originalPath) targets.push({ backend: storage.backend, key: gallery.objectKey });
-  await queueTargets(tx, targets.filter(row => row.key !== target || row.backend !== storage.backend)
-    .map(row => ({ ...row, assetId: asset.id, galleryId: gallery?.id ?? null, reason: "preservation-source" })));
+  if (source !== gallery?.objectKey && (source !== target || asset.storageBackend !== storage.backend)) {
+    await queueTargets(tx, [{ backend: asset.storageBackend, key: source, assetId: asset.id, galleryId: gallery?.id ?? null, reason: "preservation-source" }]);
+  }
 }

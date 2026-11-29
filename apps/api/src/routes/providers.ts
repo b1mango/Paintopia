@@ -7,6 +7,7 @@ import {
 import { type FastifyInstance } from "fastify";
 import { nanoid } from "nanoid";
 import * as repo from "../db/repository.js";
+import { providerDiagnostic } from "../providers/imageProvider.js";
 import { callTextProvider } from "../providers/textProvider.js";
 import type { ServerContext } from "../server/context.js";
 import { invalidateImageCapabilities } from "../services/imageCapabilities.js";
@@ -48,7 +49,7 @@ export function registerProvidersRoutes(app: FastifyInstance, ctx: ServerContext
       return { models: await fetchProviderModels(body.baseUrl, apiKey) };
     } catch (error) {
       return reply.code(502).send({
-        error: error instanceof Error ? error.message : "Failed to fetch provider models"
+        error: providerDiagnostic(error), requestId: request.id
       });
     }
   });
@@ -121,14 +122,14 @@ export function registerProvidersRoutes(app: FastifyInstance, ctx: ServerContext
         latencyMs: Date.now() - startedAt,
         status: "connected",
         totalTokens: result.usage.totalTokens,
-        message: result.text || "OK"
+        message: "OK"
       };
     } catch (error) {
       return reply.code(502).send({
         ok: false,
         latencyMs: Date.now() - startedAt,
         status: "failed",
-        message: error instanceof Error ? error.message : "Provider connectivity test failed"
+        message: providerDiagnostic(error), requestId: request.id
       });
     }
   });

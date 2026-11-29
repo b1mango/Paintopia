@@ -5,6 +5,7 @@ import path from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
+import { pngFixture } from "./imageFixtures.js";
 import { callImageProvider, callImageProviderStream } from "../src/providers/imageProvider.js";
 import { sanitizeRequestValue, type UpstreamRequestSnapshot } from "../src/providers/requestSnapshot.js";
 import * as repo from "../src/db/repository.js";
@@ -112,6 +113,8 @@ describe("generation and asset integration", () => {
   });
 });
 
+const fixtureBase64 = (await pngFixture()).toString("base64");
+
 describe("capability and failure contracts", () => {
   it("accepts empty quality configuration and rejects conflicting upstream fields", async () => {
     const { app, cookie } = await setup();
@@ -122,12 +125,12 @@ describe("capability and failure contracts", () => {
     expect(good.statusCode).toBe(201);
     const patch = await app.inject({ method: "PATCH", url: "/api/admin/providers/" + good.json().id, headers: { cookie }, payload: { ...base, name: "renamed", apiKey: "" } });
     expect(patch.json().imageCapabilities).toEqual({ qualities: [], supportsStreaming: false });
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] })));
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: fixtureBase64 }] })));
     vi.stubGlobal("fetch", fetcher);
     const result = await app.inject({ method: "POST", url: "/api/generate", headers: { cookie }, payload: { prompt: "lake", params: { resolution: "auto", aspectRatio: "auto", size: "auto", quality: "auto", actualWidth: 9999, actualHeight: 9999 } } });
     expect(result.statusCode).toBe(200);
     expect(result.json().quotaCost).toBe(12);
-    expect(result.json().assets[0].params).not.toHaveProperty("actualWidth");
+    expect(result.json().assets[0].params.actualWidth).toBe(1);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("records a sanitized failed stream attempt and the actual nonstream fallback", async () => {
@@ -135,7 +138,7 @@ describe("capability and failure contracts", () => {
     await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: "image", name: "test", baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, mode: "generations", imageCapabilities: { supportsStreaming: true } } });
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "stream unsupported " + provider.apiKey } }), { status: 400 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] })));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: fixtureBase64 }] })));
     vi.stubGlobal("fetch", fetcher);
     const result = await app.inject({ method: "POST", url: "/api/generate/stream", headers: { cookie }, payload: { prompt: "lake", params: { quality: "auto" } } });
     expect(result.body).toContain('"type":"completed"');
@@ -166,13 +169,13 @@ describe("successful fallback attribution", () => {
     const base = { kind: "image", name: "first", baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, mode: "generations" };
     await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: base });
     const backup = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { ...base, name: "backup", model: "backup-model" } });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "upstream unavailable" } }), { status: 503 })).mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] }))));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: "upstream unavailable" } }), { status: 503 })).mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ b64_json: fixtureBase64 }] }))));
     const result = await app.inject({ method: "POST", url: "/api/generate", headers: { cookie }, payload: { prompt: "lake" } });
     expect(result.statusCode).toBe(200);
     expect(result.json().assets[0].params).toMatchObject({ providerId: backup.json().id, providerName: "backup", model: "backup-model" });
     const job = JSON.parse((await repo.listGenerationJobs(db))[0]!.paramsJson);
     expect(job).toMatchObject({ providerId: backup.json().id, providerName: "backup", model: "backup-model" });
-    expect(job.__paintopiaRuntime.imageGeneration.outputs[0]).toMatchObject({ width: null, height: null });
+    expect(job.__paintopiaRuntime.imageGeneration.outputs[0]).toMatchObject({ width: 1, height: 1 });
   });
 });
 
@@ -209,12 +212,12 @@ describe("delivery review regressions", () => {
     for (const key of Object.keys(forged)) expect(uploadedParams).not.toHaveProperty(key);
     expect(uploadedParams.sourceId).toBe("prompt-library-item");
     const configured = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: "image", name: "real", baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, mode: "generations" } });
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] }))));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: fixtureBase64 }] }))));
     const result = await app.inject({ method: "POST", url: "/api/generate", headers: { cookie }, payload: { prompt: "lake", params: { ...forged, sourceId: "prompt-library-item", resolution: "auto", size: "auto" } } });
     expect(result.statusCode).toBe(200);
     const stored = result.json().assets[0].params;
-    for (const key of Object.keys(forged).filter(key => !["providerId", "providerName", "resolutionWarning"].includes(key))) expect(stored).not.toHaveProperty(key);
-    expect(stored).toMatchObject({ providerId: configured.json().id, providerName: "real", sourceId: "prompt-library-item" });
+    for (const key of Object.keys(forged).filter(key => !["actualWidth", "actualHeight", "actualResolution", "providerId", "providerName", "resolutionWarning"].includes(key))) expect(stored).not.toHaveProperty(key);
+    expect(stored).toMatchObject({ actualWidth: 1, actualHeight: 1, actualResolution: "1K", providerId: configured.json().id, providerName: "real", sourceId: "prompt-library-item" });
     expect(stored.resolutionWarning).not.toBe("fake");
   });
   it("prices auto using configured 4K/high and blocks insufficient quota without upstream calls", async () => {
@@ -250,7 +253,7 @@ describe("final permission and selected-model review", () => {
     const base = { kind: "image", name: "tiered", baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: "gpt-image-2.5-4k", mode: "generations" };
     await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: base });
     const backup = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { ...base, name: "compatible", model: "gpt-image-2.5-1k" } });
-    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: "aW1hZ2U=" }] })));
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: fixtureBase64 }] })));
     vi.stubGlobal("fetch", fetcher);
     const result = await app.inject({ method: "POST", url: "/api/generate", headers: { cookie }, payload: { prompt: "lake", params: { resolution: "1K", size: "1024x1024" } } });
     expect(result.statusCode).toBe(200); expect(fetcher).toHaveBeenCalledTimes(1);
@@ -348,7 +351,7 @@ describe("P1 auto-size and long prompt regressions", () => {
     const textTool = mode === "optimize";
     const assetId = editing ? await reviewReference(app, cookie) : undefined;
     await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: textTool ? "text" : "image", name: "length", baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: textTool ? "gpt-text" : provider.model, mode: textTool ? "chat_completions" : editing ? "edits" : "generations", imageCapabilities: { supportsStreaming: false } } });
-    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify(textTool ? { choices: [{ message: { content: "A lake in soft light." } }] } : { data: [{ b64_json: "aW1hZ2U=" }] })));
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify(textTool ? { choices: [{ message: { content: "A lake in soft light." } }] } : { data: [{ b64_json: fixtureBase64 }] })));
     vi.stubGlobal("fetch", fetcher);
     for (const length of [4001, 20000, 20001]) {
       const prompt = "A".repeat(length);
@@ -375,7 +378,7 @@ describe("P1 auto-size and long prompt regressions", () => {
 describe("upfront quota reservations", () => {
   it("settles only returned images and retains partial results when a sibling call fails", async () => {
     const {app,cookie,db} = await setup();
-    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({data:[{b64_json:Buffer.from("partial-image").toString("base64") }]}))).mockResolvedValue(new Response(JSON.stringify({error:{message:"invalid quality"}}),{status:400}));
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({data:[{b64_json:fixtureBase64 }]}))).mockResolvedValue(new Response(JSON.stringify({error:{message:"invalid quality"}}),{status:400}));
     vi.stubGlobal("fetch",fetcher);
     await app.inject({method:"POST",url:"/api/admin/providers",headers:{cookie},payload:{kind:"image",name:"partial",baseUrl:"https://partial.test",apiKey:"test",model:"image-model",mode:"generations"}});
     const before = (await app.inject({method:"GET",url:"/api/auth/me",headers:{cookie}})).json().quota;
@@ -399,7 +402,7 @@ describe("upfront quota reservations", () => {
 
 it("retains saved images and never calls backup when local settlement fails", async () => {
   const {app,cookie,db} = await setup();
-  const fetcher = vi.fn(async()=>new Response(JSON.stringify({data:[{b64_json:Buffer.from("already-paid-output").toString("base64") }]})));
+  const fetcher = vi.fn(async()=>new Response(JSON.stringify({data:[{b64_json:fixtureBase64 }]})));
   vi.stubGlobal("fetch",fetcher);
   for (const name of ["primary","backup"]) await app.inject({method:"POST",url:"/api/admin/providers",headers:{cookie},payload:{kind:"image",name,baseUrl:"https://"+name+".test",apiKey:"test",model:"image-model",mode:"generations"}});
   const user = (await app.inject({method:"GET",url:"/api/auth/me",headers:{cookie}})).json();

@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
+import { pngFixture } from "./imageFixtures.js";
 
 let tempDirs: string[] = [];
 
@@ -19,7 +20,7 @@ describe("generation route", () => {
   it("syncs an asset to gallery once", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("gallery-sync-png");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -154,7 +155,7 @@ describe("generation route", () => {
   it("generates through OpenAI-compatible images endpoint and returns an asset URL", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("fake-png-bytes");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -216,7 +217,7 @@ describe("generation route", () => {
     expect(body.assets[0]).toMatchObject({
       imageUrl: expect.stringMatching(/^\/api\/assets\/.+\/original$/),
       prompt: "minimal Paintopia icon",
-      params: expect.objectContaining({ resolutionWarning: expect.stringContaining("无法读取实际尺寸") })
+      params: expect.objectContaining({ actualWidth: 1, actualHeight: 1, resolutionWarning: expect.stringContaining("上游返回图片尺寸低于请求") })
     });
     expect(fetchImpl).toHaveBeenCalledWith("https://newapi.example/v1/images/generations", expect.objectContaining({
       method: "POST"
@@ -230,7 +231,7 @@ describe("generation route", () => {
 
     expect(asset.statusCode).toBe(200);
     expect(asset.headers["content-type"]).toContain("image/png");
-    expect(asset.body).toBe("fake-png-bytes");
+    expect(asset.rawPayload).toEqual(imageBytes);
 
     const list = await app.inject({
       method: "GET",
@@ -284,7 +285,7 @@ describe("generation route", () => {
   it("generates through Chat Completions image mode and extracts the gateway Markdown result", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("chat-route-png");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: {
         choices: [
@@ -354,7 +355,7 @@ describe("generation route", () => {
   it("streams a partial preview before returning the completed asset", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const finalImageBytes = Buffer.from("stream-final-png");
+    const finalImageBytes = await pngFixture(1, 1);
     const sse = [
       `data: ${JSON.stringify({
         type: "image_generation.partial_image",
@@ -451,7 +452,7 @@ describe("generation route", () => {
         error: { message: "Unsupported parameter: stream" }
       }), { status: 400 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: [{ b64_json: Buffer.from("fallback-final").toString("base64") }]
+        data: [{ b64_json: (await pngFixture()).toString("base64") }]
       }), { status: 200 }));
     vi.stubGlobal("fetch", fetchImpl);
 
@@ -590,7 +591,7 @@ describe("generation route", () => {
     const fetchImpl = vi.fn(async () => {
       providerCalls++;
       await new Promise(resolve => setTimeout(resolve, 30));
-      return new Response(JSON.stringify({ data: [{ b64_json: Buffer.from("concurrent-one").toString("base64") }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: [{ b64_json: (await pngFixture()).toString("base64") }] }), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchImpl);
 
@@ -668,7 +669,7 @@ describe("generation route", () => {
   it("uses the saved image provider order for automatic generation fallback priority", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("ordered-provider-png");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -760,7 +761,7 @@ describe("generation route", () => {
   it("requests multi-image generations in one provider call when supported", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = [Buffer.from("multi-png-one"), Buffer.from("multi-png-two")];
+    const imageBytes = [await pngFixture(1, 1), await pngFixture(2, 1)];
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [
         { b64_json: imageBytes[0]!.toString("base64") },
@@ -844,7 +845,7 @@ describe("generation route", () => {
   it("falls back to per-image requests when a provider rejects batched n", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = [Buffer.from("fallback-png-one"), Buffer.from("fallback-png-two")];
+    const imageBytes = [await pngFixture(1, 1), await pngFixture(2, 1)];
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         error: { message: "n must be 1 for this model" }
@@ -920,7 +921,7 @@ describe("generation route", () => {
   it("uses provider maxConcurrency for per-image fallback requests", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = [Buffer.from("concurrent-png-one"), Buffer.from("concurrent-png-two")];
+    const imageBytes = [await pngFixture(1, 1), await pngFixture(2, 1)];
     let activeSingleImageRequests = 0;
     let maxObservedSingleImageRequests = 0;
     let singleImageIndex = 0;
@@ -1001,7 +1002,7 @@ describe("generation route", () => {
   it("stores image generation runtime metrics on the generation job", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("metrics-png");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -1083,7 +1084,7 @@ describe("generation route", () => {
   it("falls back to the backup image provider when the primary gateway times out", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("backup-png-bytes");
+    const imageBytes = await pngFixture(1, 1);
     const cloudflare524 = "<html><head><title>newapi.example | 524: A timeout occurred</title></head><body><span class=\"code-label\">Error code 524</span><p>The origin web server timed out responding to this request.</p></body></html>";
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(cloudflare524, {
@@ -1259,7 +1260,7 @@ describe("generation route", () => {
     });
 
     expect(second.statusCode).toBe(503);
-    expect(second.json().error).toContain("冷却中");
+    expect(second.json()).toMatchObject({ code: "PROVIDER_UNAVAILABLE", requestId: second.headers["x-request-id"] });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
     await app.close();
@@ -1268,7 +1269,7 @@ describe("generation route", () => {
   it("starts with the backup provider while the primary provider is cooling down", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("backup-after-cooldown");
+    const imageBytes = await pngFixture(1, 1);
     const cloudflare524 = "<html><head><title>newapi.example | 524: A timeout occurred</title></head><body><span class=\"code-label\">Error code 524</span><p>The origin web server timed out responding to this request.</p></body></html>";
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(cloudflare524, {
@@ -1360,7 +1361,7 @@ describe("generation route", () => {
     expect(fetchImpl).toHaveBeenNthCalledWith(1, "https://newapi.example/v1/images/generations", expect.any(Object));
     expect(fetchImpl).toHaveBeenNthCalledWith(2, "https://cpa.example/v1/images/generations", expect.any(Object));
 
-    const nextImageBytes = Buffer.from("backup-direct-next");
+    const nextImageBytes = await pngFixture(1, 1);
     fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify({
       data: [{ b64_json: nextImageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -1393,7 +1394,7 @@ describe("generation route", () => {
   it("does not cool down an image provider for upstream image quota exhaustion", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("quota-recovered-image");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         error: { message: "no available image quota" }
@@ -1447,7 +1448,7 @@ describe("generation route", () => {
       }
     });
     expect(first.statusCode).toBe(502);
-    expect(first.json().error).toContain("no available image quota");
+    expect(first.json()).toMatchObject({ code: "IMAGE_GENERATION_FAILED", requestId: first.headers["x-request-id"] });
 
     const second = await app.inject({
       method: "POST",
@@ -1469,8 +1470,8 @@ describe("generation route", () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
     const cloudflare524 = '<html><head><title>primary.example | 524: A timeout occurred</title></head><body><span class="code-label">Error code 524</span></body></html>';
-    const backupImage = Buffer.from("backup-image-after-primary-failure");
-    const primaryRetryImage = Buffer.from("primary-image-after-reorder");
+    const backupImage = await pngFixture(1, 1);
+    const primaryRetryImage = await pngFixture(1, 1, "blue");
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(cloudflare524, {
         status: 524,
@@ -1580,10 +1581,7 @@ describe("generation route", () => {
   it("honors provider order for strict 4K generation", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.alloc(24);
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(imageBytes);
-    imageBytes.writeUInt32BE(3840, 16);
-    imageBytes.writeUInt32BE(2160, 20);
+    const imageBytes = await pngFixture(3840, 2160);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -1679,10 +1677,7 @@ describe("generation route", () => {
   it("saves falsely labeled 4K results and warns when actual pixels are only 1K", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const normalizedCanvasImage = Buffer.alloc(24);
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(normalizedCanvasImage);
-    normalizedCanvasImage.writeUInt32BE(1536, 16);
-    normalizedCanvasImage.writeUInt32BE(1024, 20);
+    const normalizedCanvasImage = await pngFixture(1536, 1024);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       quality: "4K",
       size: "1536x1024",
@@ -1760,10 +1755,7 @@ describe("generation route", () => {
   it("saves low resolution results without retrying another paid provider", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const lowResolutionImage = Buffer.alloc(24);
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(lowResolutionImage);
-    lowResolutionImage.writeUInt32BE(1448, 16);
-    lowResolutionImage.writeUInt32BE(1086, 20);
+    const lowResolutionImage = await pngFixture(1448, 1086);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: lowResolutionImage.toString("base64") }]
     }), { status: 200 }));
@@ -1948,7 +1940,7 @@ describe("generation route", () => {
           name: "image",
           filename: "knight.png",
           contentType: "image/png",
-          value: Buffer.from("route-reference")
+          value: await pngFixture(1, 1)
         }
       ]);
       const generation = await app.inject({
@@ -1959,8 +1951,8 @@ describe("generation route", () => {
       });
 
       expect(generation.statusCode).toBe(502);
-      expect(generation.json().error).toContain("First edits: edit provider unavailable");
-      expect(generation.json().error).toContain("Second chat: chat provider unavailable");
+      expect(generation.json()).toMatchObject({ code: "IMAGE_GENERATION_FAILED", requestId: generation.headers["x-request-id"] });
+      expect(generation.body).not.toContain("provider unavailable");
       expect(fetchImpl).toHaveBeenCalledTimes(2);
       const chatBody = JSON.parse(String((fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>)[1]![1].body));
       expect(chatBody).toMatchObject({ resolution: "4K", quality: "high" });
@@ -1976,7 +1968,7 @@ describe("generation route", () => {
   it("generates an edited image from an uploaded reference image", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-api-"));
     tempDirs.push(dataDir);
-    const imageBytes = Buffer.from("edited-upload-result");
+    const imageBytes = await pngFixture(1, 1);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: imageBytes.toString("base64") }]
     }), { status: 200 }));
@@ -2025,7 +2017,7 @@ describe("generation route", () => {
         name: "image",
         filename: "reference.png",
         contentType: "image/png",
-        value: Buffer.from("reference-upload")
+        value: await pngFixture(2, 1)
       }
     ]);
     const generation = await app.inject({
@@ -2061,7 +2053,7 @@ describe("generation route", () => {
       url: generation.json().assets[0].imageUrl,
       headers: { cookie: cookieHeader }
     });
-    expect(asset.body).toBe("edited-upload-result");
+    expect(asset.rawPayload).toEqual(imageBytes);
 
     await app.close();
   });
@@ -2071,10 +2063,10 @@ describe("generation route", () => {
     tempDirs.push(dataDir);
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: [{ b64_json: Buffer.from("source-asset").toString("base64") }]
+        data: [{ b64_json: (await pngFixture()).toString("base64") }]
       }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        data: [{ b64_json: Buffer.from("edited-from-asset").toString("base64") }]
+        data: [{ b64_json: (await pngFixture(2, 1)).toString("base64") }]
       }), { status: 200 }));
     vi.stubGlobal("fetch", fetchImpl);
 
