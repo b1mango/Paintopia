@@ -1,16 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowLeftRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, Grid2x2, ImagePlus, Images, Layers, Sparkles, SunMedium, Upload, X } from "lucide-react";
+import { ArrowLeftRight, BookOpen, Check, ChevronDown, ChevronLeft, ChevronRight, FileImage, Grid2x2, ImagePlus, Images, Layers, Sparkles, SunMedium, Upload, X } from "lucide-react";
 import type { GeneratedAsset, ImageModelCapability } from "../../lib/apiClient";
 import { QUALITY_LABELS } from "../../lib/artMeta";
-import { capabilityKey, MAX_REFERENCE_IMAGES } from "../../app/creationShared";
+import { capabilityKey, gifLimits, imageOutputError, MAX_REFERENCE_IMAGES, supportsTransparentBackground, type ImageOutputOptions } from "../../app/creationShared";
 import { ASPECT_RATIOS as RATIOS, detectPromptAspectRatio, needsAspectHint, type PromptAspectMatch } from "../../lib/promptAspect";
 import styles from "./create.module.css";
 
-export type PopoverId = "model" | "size" | "quality" | "count" | "reference";
+export type PopoverId = "model" | "size" | "quality" | "format" | "count" | "reference";
 
 /** 停笔多久后再提示识别到的比例，免得边打字边闪。 */
 const RATIO_HINT_DELAY = 600;
 const RESOLUTIONS = ["1K", "2K", "4K", "auto"] as const;
+const FORMAT_LABELS: Record<string, string> = { png: "PNG", jpeg: "JPEG", webp: "WebP", gif: "GIF" };
 /** 生成中毛笔在印面上书写的一笔（坐标为 46×46 印面）。 */
 const BRUSH_STROKE = "M10 31C13 19 19 12 23 19S28 34 34 25S38 12 31 12";
 
@@ -32,6 +33,7 @@ export interface ComposerProps {
   imageHeight: string; setImageHeight: (value: string) => void;
   aspectRatio: string; setAspectRatio: (value: string) => void;
   transparentBackground: boolean; setTransparentBackground: (value: boolean) => void;
+  outputOptions: ImageOutputOptions; setOutputOptions: (value: ImageOutputOptions) => void;
   swapDimensions: () => void; commitDimensions: () => void;
   estimatedQuotaCost: number;
   isGenerating: boolean; canGenerate: boolean; onGenerate: () => void;
@@ -46,6 +48,13 @@ export function Composer(props: ComposerProps) {
   const chipRefs = useRef<Partial<Record<PopoverId, HTMLButtonElement | null>>>({});
   const capability = props.imageCapabilities.find((item) => capabilityKey(item) === props.imageModel);
   const qualities = capability?.imageCapabilities?.qualities?.length ? capability.imageCapabilities.qualities : ["auto", "high", "medium", "low"];
+  const outputFormats = capability?.imageCapabilities?.outputFormats ?? [];
+  const complexities = capability?.imageCapabilities?.complexities ?? [];
+  const gif = gifLimits(capability?.imageCapabilities, props.outputOptions);
+  const outputError = imageOutputError(capability?.imageCapabilities, props.outputOptions);
+  const transparencyAllowed = supportsTransparentBackground(capability?.imageCapabilities, props.outputOptions);
+  const formatLabel = FORMAT_LABELS[props.outputOptions.format] ?? props.outputOptions.format;
+  const setOutput = (patch: Partial<ImageOutputOptions>) => props.setOutputOptions({ ...props.outputOptions, ...patch });
   const modelTier = capability?.model.match(/-(1k|2k|4k)$/i)?.[1]?.toUpperCase();
   const referenceCount = props.files.length + props.assetIds.length;
   const referencesFull = referenceCount >= MAX_REFERENCE_IMAGES;
@@ -115,6 +124,8 @@ export function Composer(props: ComposerProps) {
   const popover = (id: PopoverId, label: string, children: ReactNode, className = "") => (
     <div className={`${styles.pop} ${className}`} role="group" aria-label={label} data-open={open === id || undefined} inert={open !== id}>{children}</div>
   );
+  // 浮层打开时由浮层内提示，避免重复播报
+  const showOutputError = Boolean(outputError) && open !== "format";
   const generate = () => { if (!props.canGenerate) return; setFire((value) => value + 1); setOpen(null); props.onGenerate(); };
 
   return (
@@ -157,9 +168,10 @@ export function Composer(props: ComposerProps) {
           onChange={(event) => props.setPrompt(event.target.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); generate(); } }} />
       </div>
-      <p className={styles.modeHint} data-on={referenceCount > 0 || Boolean(props.referenceMessage) || undefined} aria-live="polite">
+      <p className={styles.modeHint} data-on={referenceCount > 0 || Boolean(props.referenceMessage) || showOutputError || undefined} aria-live="polite">
         {referenceCount > 0 ? <span>图生图 · 已垫 {referenceCount} 张参考</span> : null}
         {props.referenceMessage ? <span className={styles.warn}>{props.referenceMessage}</span> : null}
+        {showOutputError ? <span className={styles.warn}>{outputError}</span> : null}
       </p>
       {!props.imageCapabilities.length ? <p className={styles.modeHint} data-on>暂无可用模型，请检查已启用的生图接口。</p> : null}
       <div className={styles.bar}>
@@ -214,8 +226,8 @@ export function Composer(props: ComposerProps) {
               <input aria-label="图片高度" type="number" min={16} step={16} inputMode="numeric" placeholder="自动" value={props.imageHeight} onChange={(event) => props.setImageHeight(event.target.value)} onBlur={props.commitDimensions} />
             </div>
             <div className={styles.popRow}>
-              <span>透明背景 <small>· 部分模型可用</small></span>
-              <button type="button" role="switch" aria-label="透明背景" aria-checked={props.transparentBackground} className={styles.toggle} onClick={() => props.setTransparentBackground(!props.transparentBackground)} />
+              <span>透明背景 <small>· {transparencyAllowed ? "部分模型可用" : `${formatLabel} 不支持`}</small></span>
+              <button type="button" role="switch" aria-label="透明背景" aria-checked={props.transparentBackground && transparencyAllowed} disabled={!transparencyAllowed} className={styles.toggle} onClick={() => props.setTransparentBackground(!props.transparentBackground)} />
             </div>
             {capability?.mode === "chat_completions" ? <p className={styles.popNote}>分辨率和质量会提交给上游；是否生效取决于该接口，实际像素以生成结果为准。</p> : null}
           </>, styles.popWide)}
@@ -229,6 +241,29 @@ export function Composer(props: ComposerProps) {
             <p className={styles.popNote}>自动按上限预估额度；实际以返回结果为准。</p>
           </>)}
         </span>
+
+        {outputFormats.length ? <span className={styles.chipWrap}>
+          {chip("format", `输出格式 ${formatLabel}`, <FileImage size={15} aria-hidden="true" />, gif ? `${formatLabel} · ${props.outputOptions.frameCount} 帧` : formatLabel)}
+          {popover("format", "输出格式", <>
+            <h4 className={styles.popTitle}>输出格式</h4>
+            <Segmented label="输出格式" value={props.outputOptions.format} onChange={(format) => setOutput({ format })} options={outputFormats.map((value) => ({ value, label: FORMAT_LABELS[value] ?? value }))} />
+            {complexities.length ? <>
+              <span className={styles.popLabel}>复杂度</span>
+              <Segmented label="复杂度" value={props.outputOptions.complexity} onChange={(complexity) => setOutput({ complexity })} options={["auto", ...complexities].map((value) => ({ value, label: QUALITY_LABELS[value] ?? value }))} />
+            </> : null}
+            {gif ? <>
+              <label className={styles.popRow}>
+                <span>帧数 <small>· {gif.minFrames}–{gif.maxFrames}</small></span>
+                <input aria-label="帧数" aria-invalid={outputError.startsWith("帧数") || undefined} type="number" min={gif.minFrames} max={gif.maxFrames} step={1} inputMode="numeric" value={props.outputOptions.frameCount} onChange={(event) => setOutput({ frameCount: event.target.value })} />
+              </label>
+              <label className={styles.popRow}>
+                <span>每帧时长(ms) <small>· ≥ {gif.minFrameDurationMs}</small></span>
+                <input aria-label="每帧时长(ms)" aria-invalid={outputError.startsWith("每帧") || undefined} type="number" min={gif.minFrameDurationMs} step={10} inputMode="numeric" value={props.outputOptions.frameDurationMs} onChange={(event) => setOutput({ frameDurationMs: event.target.value })} />
+              </label>
+              <p className={`${styles.popNote} ${outputError ? styles.warn : ""}`} aria-live="polite">{outputError || "GIF 不支持透明背景与过程预览。"}</p>
+            </> : null}
+          </>, styles.popWide)}
+        </span> : null}
 
         <span className={styles.chipWrap}>
           {chip("count", `张数 ${props.imageCount}`, <Grid2x2 size={15} aria-hidden="true" />, `${props.imageCount} 张`)}

@@ -9,7 +9,7 @@ import { useDailyCheckIn } from "../features/account/useDailyCheckIn";
 import { TopNavigation } from "../components/TopNavigation";
 import { CreateView } from "../features/create/CreateView";
 import { PROVIDER_CHANGE_EVENT } from "./providerShared";
-import { DEFAULT_IMAGE_RESOLUTION, IMAGE_RESOLUTION_OPTIONS, fallbackImageCapabilities, capabilityKey, defaultQuotaPricingRules, matchHistorySource, getEstimatedQuotaCost, MAX_REFERENCE_IMAGES } from "./creationShared";
+import { DEFAULT_IMAGE_RESOLUTION, IMAGE_RESOLUTION_OPTIONS, fallbackImageCapabilities, capabilityKey, defaultQuotaPricingRules, matchHistorySource, getEstimatedQuotaCost, MAX_REFERENCE_IMAGES, DEFAULT_IMAGE_OUTPUT_OPTIONS, imageOutputError, imageOutputParams, outputOptionsFromParams, supportsTransparentBackground, type ImageOutputOptions } from "./creationShared";
 import { formatDuration } from "./formatters";
 import { clearPendingGeneration, createClientRequestId, loadPendingGeneration, PENDING_GENERATION_MAX_AGE_MS, savePendingGeneration, type PendingGeneration } from "../features/create/pendingGeneration";
 import { lazyPage, whenIdle } from "../lib/lazyPage";
@@ -45,6 +45,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
   const [imageHeight, setImageHeight] = useState(() => resolveImageSize(DEFAULT_IMAGE_RESOLUTION, "1:1").split("x")[1]);
   const [aspectRatio, setAspectRatio] = useState("1:1");
   const [transparentBackground, setTransparentBackground] = useState(false);
+  const [outputOptions, setOutputOptions] = useState<ImageOutputOptions>(DEFAULT_IMAGE_OUTPUT_OPTIONS);
   const [files, setFiles] = useState<File[]>([]);
   const [assetIds, setAssetIds] = useState<string[]>([]);
   // 有参考图即为图生图
@@ -162,7 +163,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     }
   }, [imageCapabilities, imageModel, imageResolution]);
 
-  function captureDraft() { return { prompt, files, assetIds, assets, assetIndex, imageModel, imageResolution, imageQuality, imageCount, imageWidth, imageHeight, aspectRatio, transparentBackground, duration, status, previewImageUrl }; }
+  function captureDraft() { return { prompt, files, assetIds, assets, assetIndex, imageModel, imageResolution, imageQuality, imageCount, imageWidth, imageHeight, aspectRatio, transparentBackground, outputOptions, duration, status, previewImageUrl }; }
   const historyDraft = useRef<ReturnType<typeof captureDraft> | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
   function selectHistory(item: GeneratedAsset) {
@@ -172,7 +173,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       restoredSource.current = null;
       setPrompt(d.prompt); setFiles(d.files); setAssetIds(d.assetIds); setAssets(d.assets); setAssetIndex(d.assetIndex);
       setImageModel(d.imageModel); setImageResolution(d.imageResolution); setImageQuality(d.imageQuality); setImageCount(d.imageCount);
-      setImageWidth(d.imageWidth); setImageHeight(d.imageHeight); setAspectRatio(d.aspectRatio); setTransparentBackground(d.transparentBackground);
+      setImageWidth(d.imageWidth); setImageHeight(d.imageHeight); setAspectRatio(d.aspectRatio); setTransparentBackground(d.transparentBackground); setOutputOptions(d.outputOptions);
       setDuration(d.duration); setStatus(d.status); setPreviewImageUrl(d.previewImageUrl);
       historyDraft.current = null; setSelectedHistoryId(null); return;
     }
@@ -194,6 +195,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     setImageQuality(typeof params.quality === "string" ? params.quality : "auto");
     setImageCount(typeof params.n === "number" ? Math.max(1, Math.min(8, params.n)) : 1);
     setTransparentBackground(params.background === "transparent");
+    setOutputOptions(outputOptionsFromParams(params));
     setAspectRatio(params.size === "auto" ? "auto" : typeof params.aspectRatio === "string" ? params.aspectRatio : "1:1");
     const size = typeof params.size === "string" ? params.size.match(/^(\d+)x(\d+)$/) : null;
     if (size) { const pixels = size[1] + "x" + size[2]; setImageWidth(size[1]); setImageHeight(size[2]); setImageResolution(inferImageResolution(pixels)); setAspectRatio(typeof params.aspectRatio === "string" ? params.aspectRatio : inferImageAspectRatio(pixels)); }
@@ -245,10 +247,13 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       const selected = imageCapabilities.find((item) => capabilityKey(item) === imageModel);
       if (!selected) throw new Error("请选择可用接口与模型");
       if (selected.imageCapabilities?.qualities?.length && !selected.imageCapabilities.qualities.includes(imageQuality)) throw new Error("当前质量不在该渠道的允许选项中，请重新选择");
+      const outputError = imageOutputError(selected.imageCapabilities, outputOptions);
+      if (outputError) throw new Error(outputError);
+      const transparent = transparentBackground && supportsTransparentBackground(selected.imageCapabilities, outputOptions);
       const providerId = selected.providerId;
       const size = !imageWidth && !imageHeight ? "auto" : validateImageSize(String(Math.round(Number(imageWidth) / 16) * 16) + "x" + String(Math.round(Number(imageHeight) / 16) * 16));
-      const params = { model: selected.model, resolution: size === "auto" ? "auto" : inferImageResolution(size), aspectRatio, size, quality: imageQuality, background: transparentBackground ? "transparent" : "auto", n: imageCount, clientRequestId };
-      savePendingGeneration(pendingKey, { clientRequestId, startedAt, prompt, imageModel, imageResolution, imageQuality, imageCount, imageWidth, imageHeight, aspectRatio, transparentBackground });
+      const params = { model: selected.model, resolution: size === "auto" ? "auto" : inferImageResolution(size), aspectRatio, size, quality: imageQuality, background: transparent ? "transparent" : "auto", n: imageCount, ...imageOutputParams(selected.imageCapabilities, outputOptions), clientRequestId };
+      savePendingGeneration(pendingKey, { clientRequestId, startedAt, prompt, imageModel, imageResolution, imageQuality, imageCount, imageWidth, imageHeight, aspectRatio, transparentBackground, outputOptions });
       const result = mode === "edit"
         ? await apiClient.generateEdit(
             { prompt, params, providerId, images: files, assetIds },
@@ -287,6 +292,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     setPrompt(pending.prompt);
     setImageModel(pending.imageModel); setImageResolution(pending.imageResolution); setImageQuality(pending.imageQuality); setImageCount(pending.imageCount);
     setImageWidth(pending.imageWidth); setImageHeight(pending.imageHeight); setAspectRatio(pending.aspectRatio); setTransparentBackground(pending.transparentBackground);
+    setOutputOptions(pending.outputOptions ?? DEFAULT_IMAGE_OUTPUT_OPTIONS);
     setAssets([]); setPreviewImageUrl(null);
     setDuration(Date.now() - pending.startedAt);
     setIsGenerating(true);
@@ -364,6 +370,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
             imageWidth={imageWidth} setImageWidth={changeWidth} imageHeight={imageHeight} setImageHeight={changeHeight}
             aspectRatio={aspectRatio} setAspectRatio={(ratio) => applySizePreset(imageResolution === "auto" && ratio !== "auto" ? DEFAULT_IMAGE_RESOLUTION : imageResolution, ratio)}
             transparentBackground={transparentBackground} setTransparentBackground={setTransparentBackground}
+            outputOptions={outputOptions} setOutputOptions={setOutputOptions}
             swapDimensions={swapDimensions} commitDimensions={commitDimensions} estimatedQuotaCost={estimatedQuotaCost}
             isGenerating={isGenerating} status={status} previewImageUrl={previewImageUrl} duration={duration}
             assets={assets} assetIndex={assetIndex} setAssetIndex={setAssetIndex} startGeneration={startGeneration}

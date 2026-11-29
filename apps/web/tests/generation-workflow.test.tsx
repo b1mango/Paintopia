@@ -516,3 +516,83 @@ describe("generation resume and clearing", () => {
     expect(screen.queryByText("雨后山寺")).not.toBeInTheDocument();
   });
 });
+describe("GPT Image 2.6 output options", () => {
+  const flare = "gpt-image-2.6-flare";
+  const flareCapabilities = { sizeField: "size" as const, resolutionField: null, qualities: ["auto", "low", "medium", "high"], outputFormats: ["png", "jpeg", "webp", "gif"], complexities: ["low", "medium", "high"], gif: { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 } };
+  beforeEach(() => {
+    vi.mocked(apiClient.listImageCapabilities).mockResolvedValue({ models: [
+      { providerId: "A", providerName: "来源A", model: flare, mode: "generations", resolutions: ["1K"], imageCapabilities: flareCapabilities },
+      { providerId: "A", providerName: "来源A", model, mode: "generations", resolutions: ["1K"] }
+    ] });
+  });
+  afterEach(() => localStorage.removeItem(`paintopia:pending-generation:${user.email}`));
+
+  it("sends GIF frame parameters only for capable models and blocks out-of-range frames", async () => {
+    let finish: (value: { assets: [] }) => void = () => {};
+    const generate = vi.spyOn(apiClient, "generateStream").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    render(<AppShell user={user} />);
+    await screen.findByRole("option", { name: `${flare} · 来源A` });
+    pickModel(`${flare} · 来源A`);
+    fireEvent.click(screen.getByRole("button", { name: /^画幅/ }));
+    fireEvent.click(screen.getByRole("switch", { name: "透明背景" }));
+    fireEvent.click(screen.getByRole("button", { name: "输出格式 PNG" }));
+    fireEvent.click(screen.getByRole("button", { name: "GIF" }));
+    expect(screen.getByLabelText("帧数")).toHaveValue(8);
+    expect(screen.getByLabelText("每帧时长(ms)")).toHaveValue(100);
+    expect(screen.getByRole("switch", { name: "透明背景" })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "17" } });
+    expect(screen.getByText("帧数需为 2–16 的整数")).toBeInTheDocument();
+    expect(screen.getByTestId("start-generation-button")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "12" } });
+    fireEvent.change(screen.getByLabelText("每帧时长(ms)"), { target: { value: "10" } });
+    expect(screen.getByText("每帧时长需为不小于 20 的整数")).toBeInTheDocument();
+    expect(screen.getByTestId("start-generation-button")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("每帧时长(ms)"), { target: { value: "80" } });
+    fireEvent.click(within(screen.getByRole("group", { name: "复杂度" })).getByRole("button", { name: "高" }));
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+    expect(generate.mock.calls[0][0].params).toMatchObject({ model: flare, output_format: "gif", complexity: "high", frame_count: 12, frame_duration_ms: 80, background: "auto" });
+    expect(JSON.parse(localStorage.getItem(`paintopia:pending-generation:${user.email}`)!).outputOptions).toEqual({ format: "gif", complexity: "high", frameCount: "12", frameDurationMs: "80" });
+    await act(async () => finish({ assets: [] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "WebP" }));
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(2));
+    expect(generate.mock.calls[1][0].params).toMatchObject({ output_format: "webp", background: "transparent" });
+    expect(generate.mock.calls[1][0].params).not.toHaveProperty("frame_count");
+    expect(generate.mock.calls[1][0].params).not.toHaveProperty("frame_duration_ms");
+    await act(async () => finish({ assets: [] }));
+
+    pickModel(`${model} · 来源A`);
+    expect(screen.queryByRole("button", { name: /^输出格式/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+    await waitFor(() => expect(generate).toHaveBeenCalledTimes(3));
+    for (const key of ["output_format", "complexity", "frame_count", "frame_duration_ms"]) expect(generate.mock.calls[2][0].params).not.toHaveProperty(key);
+    await act(async () => finish({ assets: [] }));
+  });
+
+  it("reuses GIF parameters from a history asset", async () => {
+    const asset = { id: "gif-history", imageUrl: "/gif.gif", prompt: "flying crane", createdAt: "2026-11-20T00:00:00Z",
+      params: { providerId: "A", model: flare, size: "1024x1024", quality: "low", output_format: "gif", complexity: "low", frame_count: 4, frame_duration_ms: 250, background: "auto" } };
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ items: [asset], total: 1, page: 1, pageSize: 20 }), { status: 200 }));
+    const generate = vi.spyOn(apiClient, "generateStream").mockResolvedValue({ assets: [] });
+    render(<AppShell user={user} />);
+    await screen.findByRole("option", { name: `${flare} · 来源A` });
+    fireEvent.click(await screen.findByRole("button", { name: "回填参数：flying crane" }));
+    expect(screen.getByRole("button", { name: "输出格式 GIF" })).toHaveTextContent("GIF · 4 帧");
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+    await waitFor(() => expect(generate).toHaveBeenCalledWith(expect.objectContaining({ providerId: "A",
+      params: expect.objectContaining({ model: flare, output_format: "gif", complexity: "low", frame_count: 4, frame_duration_ms: 250 })
+    }), expect.any(Function), expect.any(Function)));
+  });
+
+  it("restores output options when resuming a pending generation", async () => {
+    localStorage.setItem(`paintopia:pending-generation:${user.email}`, JSON.stringify({ clientRequestId: "req-gif", startedAt: Date.now() - 5_000, prompt: "雨后山寺", imageModel: JSON.stringify(["A", flare]), imageResolution: "1K", imageQuality: "low", imageCount: 1, imageWidth: "1024", imageHeight: "1024", aspectRatio: "1:1", transparentBackground: false,
+      outputOptions: { format: "gif", complexity: "auto", frameCount: "6", frameDurationMs: "120" } }));
+    vi.spyOn(apiClient, "getGenerationRequest").mockResolvedValue({ status: "failed", error: "上游失败" });
+    render(<AppShell user={user} />);
+    expect((await screen.findAllByText("上游失败")).length).toBeGreaterThan(0);
+    expect(await screen.findByRole("button", { name: "输出格式 GIF" })).toHaveTextContent("GIF · 6 帧");
+  });
+});

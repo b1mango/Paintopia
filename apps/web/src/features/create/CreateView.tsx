@@ -7,7 +7,7 @@ import { smallThumbnail, smallThumbnailFallback } from "../../lib/thumbnail";
 import { Viewer, type ViewerItem } from "../../components/Viewer";
 import { PromptOptimizerDialog } from "../promptTools/PromptOptimizerDialog";
 import { HistoryGallery } from "../history/HistoryGallery";
-import { capabilityKey, MAX_REFERENCE_IMAGES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_TOTAL_BYTES } from "../../app/creationShared";
+import { capabilityKey, imageOutputError, MAX_REFERENCE_IMAGES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_TOTAL_BYTES, type ImageOutputOptions } from "../../app/creationShared";
 import { Composer } from "./Composer";
 import { Stage } from "./Stage";
 import { Enso } from "./Enso";
@@ -28,6 +28,7 @@ export interface CreateViewProps {
   imageHeight: string; setImageHeight: (value: string) => void;
   aspectRatio: string; setAspectRatio: (value: string) => void;
   transparentBackground: boolean; setTransparentBackground: (value: boolean) => void;
+  outputOptions: ImageOutputOptions; setOutputOptions: (value: ImageOutputOptions) => void;
   swapDimensions: () => void; commitDimensions: () => void;
   estimatedQuotaCost: number;
   isGenerating: boolean; status: string; previewImageUrl: string | null; duration: number | null;
@@ -54,7 +55,7 @@ export function CreateView(props: CreateViewProps) {
   const [referenceMessage, setReferenceMessage] = useState("");
   const capability = props.imageCapabilities.find((item) => capabilityKey(item) === props.imageModel);
   const referenceCount = props.files.length + props.assetIds.length;
-  const canGenerate = !props.isGenerating && Boolean(props.prompt.trim()) && Boolean(capability);
+  const canGenerate = !props.isGenerating && Boolean(props.prompt.trim()) && Boolean(capability) && !imageOutputError(capability?.imageCapabilities, props.outputOptions);
   const overlayOpen = optimizerOpen || pickerOpen || viewer !== null;
 
   // Latest props for window-level listeners without re-binding them every render.
@@ -190,6 +191,7 @@ export function CreateView(props: CreateViewProps) {
           imageHeight={props.imageHeight} setImageHeight={props.setImageHeight}
           aspectRatio={props.aspectRatio} setAspectRatio={props.setAspectRatio}
           transparentBackground={props.transparentBackground} setTransparentBackground={props.setTransparentBackground}
+          outputOptions={props.outputOptions} setOutputOptions={props.setOutputOptions}
           swapDimensions={props.swapDimensions} commitDimensions={props.commitDimensions}
           estimatedQuotaCost={props.estimatedQuotaCost}
           isGenerating={props.isGenerating} canGenerate={canGenerate} onGenerate={props.startGeneration}
