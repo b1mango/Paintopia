@@ -86,7 +86,7 @@ it("preserves the GIF from the upstream response and uses only its first frame f
     expect(provider.statusCode).toBe(201);
     const capabilities = await app.inject({ url: "/api/image-capabilities", headers: headers.alice });
     for (const model of ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
-      expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model, imageCapabilities: expect.objectContaining({ qualities: ["auto", "low", "medium", "high", "xhigh", "max"], sizeField: "size", resolutionField: null }) }));
+      expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model, imageCapabilities: expect.objectContaining({ qualities: ["auto", "low", "medium", "high", "xhigh", "max"], sizeField: "size", resolutionField: null, outputFormats: ["png", "jpeg", "webp", "gif"], gif: { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 } }) }));
     }
     expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model: "gpt-image-2", imageCapabilities: { supportsStreaming: true, sizeField: "image_size", resolutionField: "resolution" } }));
 

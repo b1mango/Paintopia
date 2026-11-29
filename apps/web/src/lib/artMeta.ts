@@ -1,4 +1,4 @@
-export const QUALITY_LABELS: Record<string, string> = { auto: "自动", high: "高", medium: "中", low: "低" };
+export const QUALITY_LABELS: Record<string, string> = { auto: "自动", high: "高", medium: "中", low: "低", xhigh: "超高", max: "极致" };
 
 function positive(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;

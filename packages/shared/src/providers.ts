@@ -6,6 +6,10 @@ export type ImageProviderCapabilities = {
  sizeField?: "size" | "image_size" | null;
  resolutionField?: "resolution" | "image_size" | null;
  supportsStreaming?: boolean;
+ /** 以下由模型决定、不来自渠道配置：仅 GPT Image 2.6 返回。 */
+ outputFormats?: string[];
+ complexities?: string[];
+ gif?: { minFrames: number; maxFrames: number; minFrameDurationMs: number };
 };
 export type ImageProviderConfig = {
  imageCapabilities?: ImageProviderCapabilities;

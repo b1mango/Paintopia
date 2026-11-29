@@ -2,6 +2,8 @@
  * 进行中的生成记在 localStorage：页面刷新后凭 clientRequestId 向服务端查询，接着显示生成进度。
  * 只存恢复界面所需的参数，不存参考图文件。
  */
+import type { ImageOutputOptions } from "../../app/creationShared";
+
 export interface PendingGeneration {
   clientRequestId: string;
   startedAt: number;
@@ -14,6 +16,8 @@ export interface PendingGeneration {
   imageHeight: string;
   aspectRatio: string;
   transparentBackground: boolean;
+  /** 加入输出格式之前写下的记录没有这一项。 */
+  outputOptions?: ImageOutputOptions;
 }
 
 /** 超过这个时长仍未完成的记录视为已中断，不再接续。 */

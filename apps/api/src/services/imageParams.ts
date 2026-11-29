@@ -4,6 +4,9 @@ import type { ImageResolution } from "./imageCapabilities.js";
 
 const image26Models = new Set(["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
 const image26Qualities = ["auto", "low", "medium", "high", "xhigh", "max"];
+const image26OutputFormats = ["png", "jpeg", "webp", "gif"] as const;
+const image26Complexities = ["low", "medium", "high"] as const;
+const image26Gif = { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 };
 
 export function isImage26Model(model: string) {
   return image26Models.has(model);
@@ -15,15 +18,18 @@ export function modelImageCapabilities(model: string, configured?: ImageProvider
     ...configured,
     sizeField: "size",
     resolutionField: null,
-    qualities: configured?.qualities?.length ? configured.qualities : image26Qualities
+    qualities: configured?.qualities?.length ? configured.qualities : image26Qualities,
+    outputFormats: [...image26OutputFormats],
+    complexities: [...image26Complexities],
+    gif: image26Gif
   };
 }
 
 const image26OutputSchema = z.object({
-  output_format: z.enum(["png", "jpeg", "webp", "gif"]).optional(),
-  complexity: z.enum(["low", "medium", "high"]).optional(),
-  frame_count: z.number().int().min(2).max(16).optional(),
-  frame_duration_ms: z.number().int().min(20).optional()
+  output_format: z.enum(image26OutputFormats).optional(),
+  complexity: z.enum(image26Complexities).optional(),
+  frame_count: z.number().int().min(image26Gif.minFrames).max(image26Gif.maxFrames).optional(),
+  frame_duration_ms: z.number().int().min(image26Gif.minFrameDurationMs).optional()
 });
 
 export function image26OutputParams(params: Record<string, unknown>) {
