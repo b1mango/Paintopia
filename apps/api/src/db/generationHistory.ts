@@ -1,9 +1,11 @@
 import type { AppDatabase, DatabaseValue } from './database.js';
+import { generationFailure } from '../services/requestError.js';
 
 /** Filter and aggregate in SQL; only the requested page carries request/attempt JSON. */
 export async function generationHistory(db: AppDatabase, filters: {
   userId?: string; from?: Date; to?: Date; status?: string;
   user?: string; model?: string; provider?: string; page: number; pageSize: number;
+  requestId: string;
 }) {
   const pg = db.dialect === 'postgres';
   const json = (value: string, path: string[]) => pg
@@ -65,13 +67,24 @@ export async function generationHistory(db: AppDatabase, filters: {
   const items = rows.map(row => {
     let params: any = {};
     try { params = JSON.parse(row.params_json) ?? {}; } catch { /* Legacy invalid JSON. */ }
-    const generation = params?.__paintopiaRuntime?.imageGeneration;
+    const { __paintopiaRuntime, ...publicParams } = params;
+    const generation = __paintopiaRuntime?.imageGeneration;
+    const failure = row.status === 'failed' ? generationFailure(publicParams, filters.requestId) : null;
+    const attempts = Array.isArray(generation?.attempts) ? generation.attempts
+      .filter((attempt: unknown) => attempt && typeof attempt === 'object' && !Array.isArray(attempt))
+      .map(({ providerId, providerName, model, startedAt, mode, requestedCount, returnedCount, durationMs, status, error, failureCategory }: any) => ({
+        providerId, providerName, model, startedAt, mode, requestedCount, returnedCount, durationMs, status,
+        ...(!filters.userId && status === 'failed' ? {
+          error: typeof error === 'string' && /^渠道 HTTP [1-5]\d{2}$/.test(error) ? error : '渠道调用失败',
+          failureCategory: ['batch_unsupported', 'timeout', 'transient', 'empty_result', 'provider_error'].includes(failureCategory) ? failureCategory : 'provider_error'
+        } : {})
+      })) : [];
     return { id: row.id, userId: row.user_id, userEmail: row.email, providerId: row.actual_provider_id,
       providerName: row.provider_name, model: row.model, status: row.status,
       createdAt: new Date(Number(row.created_at)).toISOString(), updatedAt: new Date(Number(row.updated_at)).toISOString(),
-      params, error: row.error, durationMs: Math.max(0, Number(row.updated_at) - Number(row.created_at)),
+      params: publicParams, error: null, ...failure, durationMs: Math.max(0, Number(row.updated_at) - Number(row.created_at)),
       outputs: Array.isArray(generation?.outputs) ? generation.outputs.map((output: any) => ({ ...output, available: readyAssets.has(output?.assetId) })) : [],
-      attempts: Array.isArray(generation?.attempts) ? generation.attempts.filter((v: unknown) => v && typeof v === 'object' && !Array.isArray(v)) : [],
+      attempts,
       quotaCost: Number(costs.find(cost => cost.job_id === row.id && cost.user_id === row.user_id)?.cost ?? 0) };
   });
   const total = Number(totals?.total ?? 0), succeeded = Number(totals?.succeeded ?? 0);

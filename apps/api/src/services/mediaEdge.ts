@@ -12,16 +12,16 @@ export const mediaEdgeClientExpiry = (now = Date.now()) => mediaEdgeExpiry(now) 
 export const MEDIA_EDGE_PUBLIC_PATH = "/edge";
 
 /** Optional private R2 edge delivery. Credentials never appear in the response. */
-export function createMediaEdgeUrl(key: string, now = Date.now(), downloadFileName?: string): string | null {
+export function createMediaEdgeUrl(key: string, mimeType: string, now = Date.now(), downloadFileName?: string): string | null {
   const origin = process.env.PAINTOPIA_MEDIA_EDGE_URL;
   const secret = process.env.PAINTOPIA_MEDIA_SIGNING_KEY;
-  if (!origin || !secret || !/^(?:thumbnails\/[\w-]+\.webp|(?:temporary|pending|permanent)\/[\w-]+\/[\w-]+\.(?:png|jpe?g|webp)|gallery\/[\w-]+\.(?:png|jpe?g|webp))$/.test(key)) return null;
+  if (!origin || !secret || !/^image\/(?:png|jpeg|webp|gif)$/.test(mimeType) || !/^(?:thumbnails\/[\w-]+\.webp|(?:temporary|pending|permanent)\/[\w-]+\/[\w-]+\.(?:png|jpe?g|webp|gif)|gallery\/[\w-]+\.(?:png|jpe?g|webp|gif))$/.test(key)) return null;
   const url = new URL(origin);
   if (url.protocol !== "https:") throw new Error("Media edge URL must use HTTPS");
   const expires = String(mediaEdgeExpiry(now));
   const download = downloadFileName?.replace(/[^A-Za-z0-9._-]/g,"_").slice(0,150);
-  const signature = createHmac("sha256", secret).update(`${key}\n${expires}${download ? `\n${download}` : ""}`).digest("hex");
-  const params = new URLSearchParams({key, expires, signature});
+  const signature = createHmac("sha256", secret).update(`${key}\n${expires}\n${mimeType}\n${download ?? ""}`).digest("hex");
+  const params = new URLSearchParams({key, expires, mimeType, signature});
   if(download)params.set("download",download);
   return `${MEDIA_EDGE_PUBLIC_PATH}?${params}`;
 }

@@ -25,9 +25,9 @@ async function setup() {
   const userCookie = `paintopia_session=${await createSession(db, "user")}`;
   async function seed(id = "art", status = "pending", prompt = "untitled", createdAt = 100) {
     await storage.put(`temporary/${id}.png`, png, "image/png");
-    await storage.put(`pending/${id}.png`, png, "image/png");
+    await storage.put(`pending/${id}-clean.png`, png, "image/png");
     await db.execute("INSERT INTO assets(id,user_id,original_path,storage_backend,mime_type,status,expires_at,prompt,params_json,created_at) VALUES(?,'user',?,'local','image/png','ready',9999999999999,?,'{}',?)", [id, `temporary/${id}.png`, prompt, createdAt]);
-    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES(?,?,'user','untitled',?,?,?,?)", [id, id, prompt, status, `pending/${id}.png`, createdAt]);
+    await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES(?,?,'user','untitled',?,?,?,?)", [id, id, prompt, status, `pending/${id}-clean.png`, createdAt]);
   }
   const patch = (id: string, payload: object, cookie = adminCookie, suffix = "") => app.inject({ method: "PATCH", url: `/api/admin/gallery-review/${id}${suffix}`, headers: { cookie }, payload });
   const get = async (url: string, cookie = adminCookie) => { const response = await app.inject({ url, headers: { cookie } }); expect(response.statusCode, response.body).toBe(200); return response.json(); };
@@ -197,7 +197,7 @@ describe("manual gallery tags", () => {
     expect(response.json().tags.map((tag: { id: string }) => tag.id)).toEqual(["city", "illustration"]);
     const asset = (await findAsset(db, "art"))!;
     expect(asset.expiresAt).toBeNull();
-    expect(asset.originalPath).toBe((await findGallery(db, "art"))!.objectKey);
+    expect(asset.originalPath).toBe("permanent/user/art.png");
     expect(await storage.read(asset.originalPath)).toEqual(png);
     expect((await get("/api/gallery"))[0].tags).toEqual(response.json().tags);
     expect((await get("/api/admin/gallery-review?status=approved"))[0].tags).toEqual(response.json().tags);
@@ -206,7 +206,7 @@ describe("manual gallery tags", () => {
     expect((await patch("art", { tagIds: [] }, undefined, "/tags")).statusCode).toBe(400);
     expect((await patch("art", { tagIds: ["portrait"] }, undefined, "/tags")).statusCode).toBe(200);
     expect((await get("/api/gallery"))[0].tags.map((tag: { id: string }) => tag.id)).toEqual(["portrait"]);
-    expect((await findGallery(db, "art"))!.objectKey).toBe(asset.originalPath);
+    expect((await findGallery(db, "art"))!.objectKey).toMatch(/^gallery\/art-[\w-]+-clean\.png$/);
     await seed("legacy", "approved");
     expect((await patch("legacy", { tagIds: ["nature"] }, undefined, "/tags")).statusCode).toBe(200);
     await seed("pending");
@@ -220,11 +220,11 @@ describe("manual gallery tags", () => {
     const copy = vi.spyOn(storage, "copy");
     db.sqlite!.raw.exec("CREATE TRIGGER fail_gallery_tags BEFORE INSERT ON gallery_item_tags BEGIN SELECT RAISE(ABORT, 'tag write failed'); END");
     expect((await patch("art", { decision: "approve", tagIds: ["city"] })).statusCode).toBe(500);
-    expect((await findGallery(db, "art"))!).toMatchObject({ status: "pending", objectKey: "pending/art.png", reviewedAt: null });
+    expect((await findGallery(db, "art"))!).toMatchObject({ status: "pending", objectKey: "pending/art-clean.png", reviewedAt: null });
     expect((await findAsset(db, "art"))!).toMatchObject({ originalPath: "temporary/art.png" });
     expect((await findAsset(db, "art"))!.expiresAt).not.toBeNull();
     expect((await listGalleryTags(db, ["art"])).get("art")).toEqual([]);
-    expect(await storage.read("pending/art.png")).toEqual(png);
+    expect(await storage.read("pending/art-clean.png")).toEqual(png);
     expect(await storage.head(copy.mock.calls[0][1])).toBeUndefined();
     expect(await db.query("SELECT id FROM audit_logs WHERE action='gallery.approve'")).toHaveLength(0);
   });
@@ -245,7 +245,7 @@ describe("manual gallery tags", () => {
     expect((await patch("art", { decision: "approve", tagIds: ["city"] })).statusCode).toBe(500);
     expect((await findGallery(db, "art"))!.status).toBe("pending");
     expect((await findAsset(db, "art"))!.originalPath).toBe("temporary/art.png");
-    expect(await storage.read("pending/art.png")).toEqual(png);
+    expect(await storage.read("pending/art-clean.png")).toEqual(png);
   });
 
   it("allows one concurrent approval and never deletes the winner's permanent object", async () => {
@@ -266,7 +266,7 @@ describe("manual gallery tags", () => {
     ]);
     expect(responses.map((response) => response.statusCode).sort()).toEqual([200, 409]);
     const gallery = (await findGallery(db, "art"))!;
-    expect((await findAsset(db, "art"))!.originalPath).toBe(gallery.objectKey);
+    expect((await findAsset(db, "art"))!.originalPath).toBe("permanent/user/art.png");
     expect(await storage.read(gallery.objectKey!)).toEqual(png);
     const loserKey = copy.mock.calls.map((call) => call[1]).find((key) => key !== gallery.objectKey)!;
     expect(await storage.head(loserKey)).toBeUndefined();

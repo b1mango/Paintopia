@@ -7,6 +7,7 @@ import {
 } from "../services/authService.js";
 import { type ProviderSecretCodec } from "../services/providerSecrets.js";
 import { getTextProviders } from "./providerConfig.js";
+import { ServiceRequestError, serviceErrors } from "./requestError.js";
 
 export async function runTextTool(
   appDb: AppDatabase,
@@ -37,7 +38,6 @@ export async function runTextTool(
     };
   }
 
-  let lastError: unknown;
   for (const provider of providers) {
     const startedAt = Date.now();
     try {
@@ -59,22 +59,20 @@ export async function runTextTool(
         text: result.text,
         systemPrompt: input.systemPrompt
       };
-    } catch (error) {
-      lastError = error;
-      const message = error instanceof Error ? error.message : "Text provider request failed";
+    } catch {
       await recordTextToolRun(appDb, {
         userId: user.id,
         providerId: provider.id,
         type,
         status: "failed",
         durationMs: Date.now() - startedAt,
-        error: message,
+        error: serviceErrors.TEXT_PROVIDER_FAILED,
         usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
       });
     }
   }
 
-  throw lastError;
+  throw new ServiceRequestError(502, "TEXT_PROVIDER_FAILED");
 }
 
 async function recordTextToolRun(

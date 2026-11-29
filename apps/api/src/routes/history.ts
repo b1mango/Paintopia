@@ -30,6 +30,7 @@ export function registerHistoryRoutes(app: FastifyInstance, ctx: ServerContext) 
     }
     return generationHistory(appDb, {
       ...filters,
+      requestId: request.id,
       userId: scopeUserId,
       from: filters.from ? new Date(filters.from) : undefined,
       to: filters.to ? new Date(filters.to) : undefined

@@ -6,18 +6,20 @@ import {
   callImageProvider,
   callImageProviderStream,
   isImageProviderStreamingUnsupportedError,
+  providerDiagnostic,
   type ImageGenerationPartial
 } from "../providers/imageProvider.js";
-import { sanitizeRequestValue, type UpstreamRequestSnapshot } from "../providers/requestSnapshot.js";
+import { type UpstreamRequestSnapshot } from "../providers/requestSnapshot.js";
 import { getRequestedImageCount } from "./imageParams.js";
 import { HttpRequestError } from "./requestError.js";
 
 import { personalAssetExpiry, personalAssetKey, type AssetRetentionPolicy } from "../services/assetRetention.js";
 import { type AssetStorage } from "../services/assetStorage.js";
-import { createImageDisplay, createImageThumbnail } from "../services/imageThumbnail.js";
+import { createImageDisplay, createImageThumbnail, validateImageDecode } from "../services/imageThumbnail.js";
 import { type ProviderSecretCodec } from "../services/providerSecrets.js";
-import { assetDisplayKey, assetThumbnailKey, deleteStoredAsset, displayAuthorName, imageMimeType, safeJsonParse } from "./assets.js";
-import { classifyImageResolution, decodedImageDimensions, ImageResolution, imageResolutionFromModelId, imageResolutionWarning, splitProviderModelIds } from "./imageCapabilities.js";
+import { assetDisplayKey, assetThumbnailKey, deleteStoredAsset, detectGeneratedImageMimeType, displayAuthorName, safeJsonParse } from "./assets.js";
+import { downloadGeneratedImage, MAX_GENERATED_IMAGE_BYTES } from "./generatedImageDownload.js";
+import { classifyImageResolution, ImageResolution, imageResolutionFromModelId, imageResolutionWarning, splitProviderModelIds } from "./imageCapabilities.js";
 import { decryptProviderRecord, sortProviders } from "./providerConfig.js";
 import { getUserEmailById } from "./users.js";
 
@@ -38,7 +40,6 @@ export type ImageGenerationStage = {
 export type ImageProviderHealth = {
   failures: number;
   coolingUntil: number;
-  lastError?: string;
 };
 
 type ImageProviderSelection = {
@@ -134,7 +135,7 @@ export function stripImageResultMetadata(params: Record<string, unknown>): Recor
   const serverFields = new Set([
     "actualWidth", "actualHeight", "actualResolution", "resolutionWarning", "__paintopiaRuntime",
     "upstreamSize", "upstreamQuality", "upstreamResolution", "upstreamModel", "providerId", "providerName",
-    "outputs", "mode", "referenceImageCount", "referenceSources", "assetIds"
+    "outputs", "mode", "referenceImageCount", "referenceSources", "assetIds", "errorCode", "requestId"
   ]);
   return Object.fromEntries(Object.entries(params).filter(([key]) => !serverFields.has(key)));
 }
@@ -242,14 +243,6 @@ export async function getImageProviders(
   return { providers, skipped };
 }
 
-export function formatImageProviderFailures(errors: string[], skipped: string[] = []) {
-  const parts = [...errors, ...skipped];
-  if (parts.length === 0) {
-    return "所有图像接口均未返回结果";
-  }
-  return `所有图像接口均生成失败：${parts.join("；")}`;
-}
-
 export function clearImageProviderHealthForIds(health: Map<string, ImageProviderHealth>, providerIds: string[]) {
   for (const providerId of providerIds) {
     health.delete(providerId);
@@ -265,8 +258,7 @@ export function markImageProviderUnhealthy(health: Map<string, ImageProviderHeal
   const failures = (previous?.failures ?? 0) + 1;
   health.set(providerId, {
     failures,
-    coolingUntil: Date.now() + cooldownForImageProviderError(message, failures),
-    lastError: message
+    coolingUntil: Date.now() + cooldownForImageProviderError(message, failures)
   });
 }
 
@@ -483,7 +475,7 @@ async function timedImageProviderCall(
     });
     return result;
   } catch (error) {
-    const message = String(sanitizeRequestValue(error instanceof Error ? error.message : String(error), provider.apiKey));
+    const message = error instanceof Error ? error.message : String(error);
     recordImageProviderAttempt(metrics, {
       providerId: provider.id,
       providerName: provider.name,
@@ -495,10 +487,9 @@ async function timedImageProviderCall(
       returnedCount: 0,
       durationMs: Date.now() - startedAt,
       status: "failed",
-      error: message,
+      error: providerDiagnostic(error),
       failureCategory: categorizeImageProviderFailure(message)
     });
-    if (error instanceof Error) error.message = message;
     throw error;
   }
 }
@@ -554,7 +545,7 @@ export function imageOutputMetrics(assets: Array<{ id: string; imageUrl: string;
 export function withImageRuntimeMetrics(
   params: Record<string, unknown>,
   metrics: ImageProviderRunMetrics,
-  extra: { persistMs?: number; totalMs?: number; failure?: string; outputs?: ImageOutputMetric[] } = {}
+  extra: { persistMs?: number; totalMs?: number; outputs?: ImageOutputMetric[] } = {}
 ) {
   return {
     ...params,
@@ -566,7 +557,6 @@ export function withImageRuntimeMetrics(
         providerRequestMs: metrics.attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0),
         persistMs: extra.persistMs ?? 0,
         totalMs: extra.totalMs ?? metrics.providerRequestMs + (extra.persistMs ?? 0),
-        failure: extra.failure,
         attempts: metrics.attempts,
         outputs: extra.outputs ?? []
       }
@@ -574,26 +564,14 @@ export function withImageRuntimeMetrics(
   };
 }
 
-export function summarizeFailedImageRuns(metrics: ImageProviderRunMetrics[], failure: string): ImageProviderRunMetrics {
+export function summarizeFailedImageRuns(metrics: ImageProviderRunMetrics[]): ImageProviderRunMetrics {
   const attempts = metrics.flatMap((entry) => entry.attempts);
   return {
     requestedCount: metrics[0]?.requestedCount ?? 0,
     returnedCount: metrics.reduce((sum, entry) => sum + entry.returnedCount, 0),
     attemptCount: attempts.length,
     providerRequestMs: attempts.reduce((sum, attempt) => sum + attempt.durationMs, 0),
-    attempts: attempts.length > 0
-      ? attempts
-      : [{
-        providerId: "",
-        providerName: "",
-        mode: "single",
-        requestedCount: 0,
-        returnedCount: 0,
-        durationMs: 0,
-        status: "failed",
-        error: failure,
-        failureCategory: categorizeImageProviderFailure(failure)
-      }]
+    attempts
   };
 }
 
@@ -628,28 +606,26 @@ export async function persistGeneratedImages(
     const assetId = nanoid();
     let bytes: Buffer;
     if (image.b64Json) {
+      if (image.b64Json.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4) throw new Error("Generated image exceeds byte limit");
       bytes = Buffer.from(image.b64Json, "base64");
     } else if (image.url) {
-      const response = await fetch(image.url);
-      if (!response.ok) {
-        throw new Error(`Failed to download generated image: ${response.status}`);
-      }
-      bytes = Buffer.from(await response.arrayBuffer());
+      bytes = await downloadGeneratedImage(image.url);
     } else {
       return null;
     }
-    const mimeType = imageMimeType(bytes);
+    const mimeType = detectGeneratedImageMimeType(bytes);
+    const dimensions = mimeType && bytes.length <= MAX_GENERATED_IMAGE_BYTES ? await validateImageDecode(bytes, mimeType) : null;
+    if (!mimeType || !dimensions) throw new Error("Generated image could not be decoded");
     const objectKey = personalAssetKey(retention, userId, assetId, mimeType);
-    const dimensions = await decodedImageDimensions(bytes);
     const resolutionWarning = imageResolutionWarning(params, dimensions);
     const upstreamMetadata = { ...imageProviderMetadataParams(image), resolutionWarning };
-    const assetParams = dimensions ? {
+    const assetParams = {
       ...params,
       ...upstreamMetadata,
       actualWidth: dimensions.width,
       actualHeight: dimensions.height,
       actualResolution: classifyImageResolution(dimensions.width, dimensions.height)
-    } : { ...params, ...upstreamMetadata };
+    };
     await assetStorage.put(objectKey, bytes, mimeType);
     const thumbnail = await createImageThumbnail(bytes)
       .catch((error) => {

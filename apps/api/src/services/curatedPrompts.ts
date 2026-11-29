@@ -13,8 +13,8 @@ export function serializeCuratedPrompt(row: CuratedPromptRecord, now = Date.now(
   return {
     id: "paintopia-curated:" + row.id, sourceId: "paintopia-curated", title: row.title, text: row.text,
     description: row.description ?? "", tags: JSON.parse(row.tags) as string[], author: "绘境", sourceUrl: "",
-    coverUrl: createMediaEdgeUrl(row.thumb_key, now) ?? base + "/thumbnail",
-    imageUrl: createMediaEdgeUrl(row.object_key, now) ?? base + "/image",
+    coverUrl: createMediaEdgeUrl(row.thumb_key, "image/webp", now) ?? base + "/thumbnail",
+    imageUrl: createMediaEdgeUrl(row.object_key, row.mime_type, now) ?? base + "/image",
     width: row.width, height: row.height, model: "gpt-image-2", favorite: false
   };
 }

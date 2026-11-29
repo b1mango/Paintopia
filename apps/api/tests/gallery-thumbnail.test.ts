@@ -23,12 +23,12 @@ async function setup(assetState: "missing" | "unreadable" | "invalid" | "ready")
   const admin = (await db.query<{ id: string }>("SELECT id FROM users WHERE email='admin'"))[0];
   const headers = { cookie: `paintopia_session=${await createSession(db, admin.id)}` };
   const image = await sharp({ create: { width: 1200, height: 800, channels: 3, background: "blue" } }).png().toBuffer();
-  await storage.put("gallery/item.png", image, "image/png");
+  await storage.put("gallery/item-clean.png", image, "image/png");
   await repo.insertAsset(db, { id: "source", userId: admin.id, jobId: null, originalPath: "permanent/source.png",
     thumbPath: assetState === "unreadable" ? "thumbnails/source.webp" : null,
     storageBackend: "local", mimeType: "image/png", sizeBytes: image.length, status: "ready", expiresAt: null,
     prompt: "lake", paramsJson: "{}", createdAt: new Date() });
-  await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source',?,'lake','lake','approved','gallery/item.png',1)", [admin.id]);
+  await db.execute("INSERT INTO gallery_items(id,asset_id,user_id,title,prompt,status,object_key,created_at) VALUES ('item','source',?,'lake','lake','approved','gallery/item-clean.png',1)", [admin.id]);
   if (assetState === "missing") {
     // Model historical orphaned gallery rows without cascading their deletion.
     db.sqlite!.raw.pragma("foreign_keys = OFF");
@@ -54,12 +54,12 @@ it.each(["missing", "unreadable", "invalid"] as const)("generates and caches bot
       const metadata = await sharp(response.rawPayload).metadata();
       expect(metadata.width).toBe(size);
       expect(metadata.height).toBe(Math.round(size * 800 / 1200));
-      expect(await storage.read(`thumbnails/gallery-item${size === 320 ? "-320" : ""}.webp`)).toEqual(response.rawPayload);
+      expect(await storage.read(`thumbnails/gallery-item-clean${size === 320 ? "-320" : ""}.webp`)).toEqual(response.rawPayload);
       const count = put.mock.calls.length;
       expect((await app.inject({ url, headers })).rawPayload).toEqual(response.rawPayload);
       expect(put).toHaveBeenCalledTimes(count);
     }
-    await storage.delete("gallery/item.png");
+    await storage.delete("gallery/item-clean.png");
     expect((await app.inject({ url: "/api/gallery/item/thumbnail", headers })).statusCode).toBe(200);
     if (assetState === "missing") {
       const feed = await app.inject({ url: "/api/media-feed/gallery", headers });
@@ -68,12 +68,12 @@ it.each(["missing", "unreadable", "invalid"] as const)("generates and caches bot
   } finally { await app.close(); }
 });
 
-it("retains asset thumbnails and visibility checks before accessing gallery storage", async () => {
+it("uses gallery thumbnails and visibility checks before accessing gallery storage", async () => {
   const { app, db, storage, headers } = await setup("ready");
   try {
     expect((await app.inject({ url: "/api/gallery/item/thumbnail", headers })).statusCode).toBe(200);
-    expect(await storage.head("thumbnails/source.webp")).toBeDefined();
-    expect(await storage.head("thumbnails/gallery-item.webp")).toBeUndefined();
+    expect(await storage.head("thumbnails/source.webp")).toBeUndefined();
+    expect(await storage.head("thumbnails/gallery-item-clean.webp")).toBeDefined();
     await db.execute("INSERT INTO users(id,email,password_hash,role,status,quota,created_at,updated_at) VALUES ('other','other','unused','user','active',100,1,1)");
     const otherHeaders = { cookie: `paintopia_session=${await createSession(db, "other")}` };
     await db.execute("UPDATE gallery_items SET status='pending' WHERE id='item'");

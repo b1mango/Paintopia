@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
+import { pngFixture } from "./imageFixtures.js";
 import type { AppDatabase } from "../src/db/database";
+import { findAsset } from "../src/db/repository.js";
+import type { AssetStorage } from "../src/services/assetStorage.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -20,8 +23,40 @@ afterEach(async () => {
 });
 
 describe("production-ready asset and secret flows", () => {
+  it("finishes an R2 upload from bounded, decoded bytes on a separate key", async () => {
+    const { app, cookie } = await createAuthenticatedApp();
+    const { paintopiaDb: db, paintopiaStorage: storage } = app as unknown as { paintopiaDb: AppDatabase; paintopiaStorage: AssetStorage };
+    storage.backend = "r2";
+    const sign = vi.spyOn(storage, "createUploadUrl").mockResolvedValue("https://upload.example.test/object");
+    const read = vi.spyOn(storage, "readUpload");
+    try {
+      const png = await pngFixture();
+      const intent = await app.inject({ method: "POST", url: "/api/assets/uploads", headers: { cookie },
+        payload: { fileName: "reference.png", mimeType: "image/png", sizeBytes: png.length, prompt: "reference" } });
+      expect(intent.statusCode).toBe(201);
+      const { assetId } = intent.json();
+      const [stagedKey] = sign.mock.calls[0]!;
+      expect(stagedKey).toMatch(/^temporary\/uploads\//);
+      const complete = () => app.inject({ method: "POST", url: `/api/assets/${assetId}/complete-upload`, headers: { cookie } });
+      await storage.put(stagedKey, Buffer.alloc(20 * 1024 * 1024 + 1), "image/png");
+      expect((await complete()).statusCode).toBe(400);
+      await storage.put(stagedKey, png.subarray(0, 24), "image/png");
+      expect((await complete()).statusCode).toBe(415);
+      expect(await findAsset(db, assetId)).toMatchObject({ status: "uploading", originalPath: stagedKey });
+      await storage.put(stagedKey, png, "application/octet-stream");
+      expect((await complete()).statusCode).toBe(200);
+      expect(read).toHaveBeenLastCalledWith(stagedKey, 20 * 1024 * 1024);
+      const asset = (await findAsset(db, assetId))!;
+      expect(asset).toMatchObject({ status: "ready", mimeType: "image/png", sizeBytes: png.length });
+      expect(asset.originalPath).not.toBe(stagedKey);
+      await storage.put(stagedKey, Buffer.from("different staged content"), "application/octet-stream");
+      expect((await complete()).statusCode).toBe(404);
+      expect(await storage.read(asset.originalPath)).toEqual(png);
+    } finally { await app.close(); }
+  });
+
   it("removes transient edit references and serves generated downloads as attachments", async () => {
-    const generatedBytes = Buffer.from("distinct-generated-image");
+    const generatedBytes = await pngFixture(2, 2);
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       data: [{ b64_json: generatedBytes.toString("base64") }]
     }), { status: 200 }));
@@ -194,7 +229,7 @@ describe("production-ready asset and secret flows", () => {
       const permanent = await appDb.queryOne<{ originalPath: string; expiresAt: number | null }>(`
         SELECT original_path AS "originalPath", expires_at AS "expiresAt" FROM assets WHERE id = ?
       `, [assetId]);
-      expect(permanent?.originalPath).toMatch(/^gallery\//);
+      expect(permanent?.originalPath).toMatch(/^permanent\//);
       expect(permanent?.expiresAt).toBeNull();
 
       const unsync = await app.inject({

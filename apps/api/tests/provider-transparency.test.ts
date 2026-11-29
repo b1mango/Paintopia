@@ -4,6 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
+import { pngFixture } from "./imageFixtures.js";
 
 const dirs: string[] = [];
 afterEach(async () => { vi.unstubAllGlobals(); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -21,7 +22,7 @@ it("preserves exact source/model selection, snapshots history and excludes other
   try {
     const first = await create("First", "gpt-image-2.5-flare-c,gpt-image-2.5-1k");
     const second = await create("Second", "gpt-image-2.5-flare-c");
-    const fetcher = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: Buffer.from("image").toString("base64") }] })));
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ data: [{ b64_json: (await pngFixture()).toString("base64") }] })));
     vi.stubGlobal("fetch", fetcher);
     const capabilities = (await app.inject({ url: "/api/image-capabilities", headers })).json().models;
     expect(capabilities).toHaveLength(3);
@@ -48,6 +49,40 @@ it("preserves exact source/model selection, snapshots history and excludes other
     expect(mismatch.statusCode).toBe(400);
     expect(mismatch.json().error).toContain("请将分辨率设为 1K");
     expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally { await app.close(); }
+});
+
+it("filters raw channel diagnostics from failures, recovery and history", async () => {
+  const { app, headers, create, dataDir } = await setup();
+  const marker = "private-upstream-diagnostic";
+  try {
+    await create("Images", "gpt-image-2.5");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { message: marker } }), { status: 403 })));
+    const clientRequestId = "channel-failure-request";
+    const response = await app.inject({ method: "POST", url: "/api/generate", headers, payload: { prompt: "test", params: { clientRequestId } } });
+    expect(response.statusCode).toBe(502);
+    const failure = { code: "IMAGE_GENERATION_FAILED", requestId: response.headers["x-request-id"] };
+    expect(response.json()).toMatchObject(failure);
+    expect(response.body).not.toContain(marker);
+    const recovery = await app.inject({ url: `/api/generate/requests/${clientRequestId}`, headers });
+    expect(recovery.json()).toMatchObject({ status: "failed", ...failure });
+
+    const db = new Database(path.join(dataDir, "paintopia.sqlite"));
+    try {
+      const job = db.prepare("SELECT params_json FROM generation_jobs WHERE id = ?").get(response.json().jobId) as { params_json: string };
+      expect(job.params_json).not.toContain(marker);
+      const params = JSON.parse(job.params_json);
+      params.__paintopiaRuntime.imageGeneration.failure = marker;
+      params.__paintopiaRuntime.imageGeneration.attempts[0].requests = [{ endpoint: marker }];
+      db.prepare("UPDATE generation_jobs SET error = ?, params_json = ? WHERE id = ?").run(marker, JSON.stringify(params), response.json().jobId);
+    } finally { db.close(); }
+    const history = await app.inject({ url: "/api/generation-history", headers });
+    expect(history.json().items[0]).toMatchObject(failure);
+    expect(history.body).not.toContain(marker);
+    expect(history.json().items[0].attempts[0]).not.toHaveProperty("error");
+    const adminHistory = await app.inject({ url: "/api/admin/generation-history", headers });
+    expect(adminHistory.json().items[0].attempts[0]).toMatchObject({ error: "渠道 HTTP 403", failureCategory: "provider_error" });
+    expect(adminHistory.body).not.toContain(marker);
   } finally { await app.close(); }
 });
 

@@ -1,7 +1,7 @@
 import {
   GALLERY_TAGS
 } from "@paintopia/shared";
-import { type FastifyInstance } from "fastify";
+import { type FastifyInstance, type FastifyRequest } from "fastify";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import * as repo from "../db/repository.js";
@@ -9,15 +9,28 @@ import type { ServerContext } from "../server/context.js";
 import { personalAssetExpiry, personalAssetKey } from "../services/assetRetention.js";
 import { galleryTargets, queueTargets, runCleanupTasks } from "../services/assetCleanup.js";
 import { HttpRequestError } from "../services/requestError.js";
-import { approvedGalleryKey, assetDisplayKey, copyAssetObject, galleryDisplayKey, pendingGalleryKey, serializeGalleryItem } from "../services/assets.js";
-import { createImageDisplay, createImageThumbnail } from "../services/imageThumbnail.js";
-import { assetDownloadFileName, getAssetThumbnailKey, sendAssetDisplay, sendAssetImage, sendStorageObject } from "./assetDelivery.js";
+import { approvedGalleryKey, copyAssetObject, galleryCopyMimeType, galleryDisplayKey, galleryThumbnailKey, pendingGalleryKey, readStoredAsset, serializeGalleryItem } from "../services/assets.js";
+import { ensureGalleryCopy } from "../services/galleryCopies.js";
+import { createGalleryCopy, createImageDisplay, createImageThumbnail } from "../services/imageThumbnail.js";
+import { assetDownloadFileName, sendStorageObject } from "./assetDelivery.js";
 import { allowUserAction, AuthedRequest } from "./authHelpers.js";
 import { validateGalleryTagIds } from "./galleryValidation.js";
 import { CONTENT_MUTATION_RATE_LIMIT, galleryReviewSchema, galleryTagIdsSchema, idParamSchema } from "./schemas.js";
 
 export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) {
   const { db: appDb, storage: assetStorage, assetRetention } = ctx;
+  async function visibleGalleryCopy(request: FastifyRequest) {
+    const user = (request as AuthedRequest).user;
+    const { id } = idParamSchema.parse(request.params);
+    const item = await repo.findGallery(appDb, id);
+    if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
+      throw new HttpRequestError(404, "画廊图片不存在");
+    }
+    const copy = await ensureGalleryCopy(appDb, assetStorage, item);
+    if (!copy) throw new HttpRequestError(404, "画廊图片不存在");
+    return { item, ...copy };
+  }
+
   app.post("/api/assets/:id/gallery", { preHandler: ctx.requireAuth }, async (request, reply) => {
     const user = (request as AuthedRequest).user;
     if (!await allowUserAction(appDb, request, reply, "gallery-mutation", CONTENT_MUTATION_RATE_LIMIT)) return;
@@ -37,7 +50,7 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     const title = asset.prompt.trim().slice(0, 25) || "Untitled";
     const galleryItemId = nanoid();
     const pendingKey = pendingGalleryKey(asset.userId, galleryItemId, asset.mimeType);
-    await copyAssetObject(appDb, assetStorage, asset, pendingKey);
+    await assetStorage.put(pendingKey, await createGalleryCopy(await readStoredAsset(appDb, assetStorage, asset), asset.mimeType), asset.mimeType);
     const galleryItem: repo.GalleryItemRecord = {
       id: galleryItemId,
       assetId: asset.id,
@@ -77,8 +90,9 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       let backend = asset.storageBackend;
       if (item.status === "approved") {
         originalPath = personalAssetKey(assetRetention, asset.userId, id, asset.mimeType);
-        if (item.objectKey) await assetStorage.copy(item.objectKey, originalPath, asset.mimeType);
-        else await copyAssetObject(appDb, assetStorage, asset, originalPath);
+        if (originalPath !== asset.originalPath || backend !== assetStorage.backend) {
+          await copyAssetObject(appDb, assetStorage, asset, originalPath);
+        }
         backend = assetStorage.backend;
       }
       const expiresAt = personalAssetExpiry(assetRetention, asset.userId, new Date());
@@ -95,90 +109,33 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
   });
 
   app.get("/api/gallery/:id/image", { preHandler: ctx.requireAuth }, async (request, reply) => {
-    const user = (request as AuthedRequest).user;
-    const { id } = idParamSchema.parse(request.params);
-    const item = await repo.findGallery(appDb, id);
-    if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "画廊图片不存在" });
-    }
-    if (!item.objectKey) {
-      const asset = await repo.findAsset(appDb, item.assetId);
-      if (!asset) return reply.code(404).send({ error: "画廊图片不存在" });
-      return sendAssetImage(reply, appDb, assetStorage, asset);
-    }
-    const mimeType = item.objectKey.endsWith(".gif") ? "image/gif" : "image/png";
-    return sendStorageObject(reply, assetStorage, item.objectKey, mimeType);
+    const { key, mimeType } = await visibleGalleryCopy(request);
+    return sendStorageObject(reply, assetStorage, key, mimeType);
   });
 
   app.get("/api/gallery/:id/download", { preHandler: ctx.requireAuth }, async (request, reply) => {
-    const user = (request as AuthedRequest).user;
-    const { id } = idParamSchema.parse(request.params);
-    const item = await repo.findGallery(appDb, id);
-    if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "画廊图片不存在" });
-    }
-    const asset = await repo.findAsset(appDb, item.assetId);
-    if (!asset) {
-      return reply.code(404).send({ error: "画廊资产不存在" });
-    }
-    const fileName = assetDownloadFileName(asset.id, asset.mimeType);
-    if (!item.objectKey) {
-      return sendAssetImage(reply, appDb, assetStorage, asset, fileName);
-    }
-    return sendStorageObject(reply, assetStorage, item.objectKey, asset.mimeType, "private, max-age=3600", fileName);
+    const { item, key, mimeType } = await visibleGalleryCopy(request);
+    return sendStorageObject(reply, assetStorage, key, mimeType, "private, max-age=3600", assetDownloadFileName(item.assetId, mimeType));
   });
 
   app.get("/api/gallery/:id/display", { preHandler: ctx.requireAuth }, async (request, reply) => {
-    const user = (request as AuthedRequest).user;
-    const { id } = idParamSchema.parse(request.params);
-    const item = await repo.findGallery(appDb, id);
-    if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "画廊图片不存在" });
-    }
-    if (item.objectKey?.endsWith(".gif")) {
-      return sendStorageObject(reply, assetStorage, item.objectKey, "image/gif");
-    }
-    const asset = await repo.findAsset(appDb, item.assetId);
-    if (asset && await assetStorage.head(assetDisplayKey(asset.id))) {
-      return sendStorageObject(reply, assetStorage, assetDisplayKey(asset.id), "image/webp", "private, max-age=300");
-    }
-    if (!item.objectKey) {
-      if (!asset) return reply.code(404).send({ error: "画廊图片不存在" });
-      return sendAssetDisplay(reply, appDb, assetStorage, asset);
-    }
+    const { item, key: source, mimeType } = await visibleGalleryCopy(request);
+    if (mimeType === "image/gif") return sendStorageObject(reply, assetStorage, source, mimeType);
     const key = galleryDisplayKey(item.id);
     if (!await assetStorage.head(key)) {
-      const display = await createImageDisplay(await assetStorage.read(item.objectKey));
+      const display = await createImageDisplay(await assetStorage.read(source));
       await assetStorage.put(key, display, "image/webp");
     }
     return sendStorageObject(reply, assetStorage, key, "image/webp", "private, max-age=300");
   });
 
   app.get("/api/gallery/:id/thumbnail", { preHandler: ctx.requireAuth }, async (request, reply) => {
-    const user = (request as AuthedRequest).user;
-    const { id } = idParamSchema.parse(request.params);
-    const item = await repo.findGallery(appDb, id);
-    if (!item || (item.status !== "approved" && item.userId !== user.id && user.role !== "admin")) {
-      return reply.code(404).send({ error: "画廊图片不存在" });
-    }
+    const { item, key: source } = await visibleGalleryCopy(request);
     const small = (request.query as { size?: string }).size === "320";
-    const asset = await repo.findAsset(appDb, item.assetId);
-    if (asset) {
-      try {
-        const key = await getAssetThumbnailKey(appDb, assetStorage, asset, small);
-        // Signed redirects cannot report a missing object back to this route.
-        if (await assetStorage.head(key)) {
-          return await sendStorageObject(reply, assetStorage, key, "image/webp", "private, max-age=300");
-        }
-      } catch {
-        // The gallery copy survives missing or unreadable source assets.
-      }
-    }
     try {
-      const key = `thumbnails/gallery-${item.id}${small ? "-320" : ""}.webp`;
+      const key = galleryThumbnailKey(item.id, small);
       if (!await assetStorage.head(key)) {
-        if (!item.objectKey) return reply.code(404).send({ error: "画廊图片不存在" });
-        const thumbnail = await createImageThumbnail(await assetStorage.read(item.objectKey), small ? 320 : 640);
+        const thumbnail = await createImageThumbnail(await assetStorage.read(source), small ? 320 : 640);
         await assetStorage.put(key, thumbnail, "image/webp");
       }
       return await sendStorageObject(reply, assetStorage, key, "image/webp", "private, max-age=300");
@@ -237,6 +194,29 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     return Promise.all(items.map((item) => serializeGalleryItem(appDb, item, item.authorEmail, tags.get(item.id))));
   });
 
+  app.post("/api/admin/gallery-copy-backfill", { preHandler: ctx.requireAdmin }, async (request) => {
+    const { dryRun, afterId, limit } = z.object({
+      dryRun: z.boolean().default(true),
+      afterId: z.string().max(200).default(""),
+      limit: z.number().int().min(1).max(100).default(20)
+    }).parse(request.body ?? {});
+    const rows = await repo.listGalleryCopyCandidates(appDb, afterId, limit + 1);
+    const page = rows.slice(0, limit);
+    const candidates = page.filter(item => !galleryCopyMimeType(item.objectKey));
+    let migrated = 0;
+    const missing: string[] = [];
+    if (!dryRun) {
+      for (const item of candidates) {
+        if (await ensureGalleryCopy(appDb, assetStorage, item)) migrated++;
+        else missing.push(item.id);
+      }
+    }
+    return {
+      dryRun, scanned: page.length, candidates: candidates.length, migrated, missing,
+      nextAfterId: rows.length > limit ? page[page.length - 1]!.id : null
+    };
+  });
+
   app.patch("/api/admin/gallery-review/:id", { preHandler: ctx.requireAdmin }, async (request, reply) => {
     const admin = (request as AuthedRequest).user;
     const { id } = idParamSchema.parse(request.params);
@@ -246,20 +226,19 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     if (!item || item.status !== "pending") {
       return reply.code(404).send({ error: "待审核画廊项目不存在" });
     }
-    if (body.decision === "approve" && !item.objectKey) {
-      return reply.code(409).send({ error: "待审图片文件不存在" });
-    }
+    const copy = body.decision === "approve" ? await ensureGalleryCopy(appDb, assetStorage, item) : undefined;
+    if (body.decision === "approve" && !copy) return reply.code(404).send({ error: "待审核画廊图片不存在" });
     // Each approval owns its copy: a losing request must never delete the winner's object.
-    const permanentKey = body.decision === "approve" ? approvedGalleryKey(`${item.id}-${nanoid()}`, item.objectKey!) : null;
+    const permanentKey = copy ? approvedGalleryKey(`${item.id}-${nanoid()}`, copy.mimeType) : null;
     const lockClause = appDb.dialect === "postgres" ? " FOR UPDATE OF a, g" : "";
     if (permanentKey && !await appDb.execute(`INSERT INTO gallery_review_copies(object_key, gallery_id, started_at)
-      SELECT ?, g.id, ? FROM assets a JOIN gallery_items g ON a.id = g.asset_id WHERE g.id = ? AND g.status = 'pending'${lockClause}`, [permanentKey, new Date(), item.id])) {
+      SELECT ?, g.id, ? FROM assets a JOIN gallery_items g ON a.id = g.asset_id WHERE g.id = ? AND g.status = 'pending' AND g.object_key = ?${lockClause}`, [permanentKey, new Date(), item.id, copy!.key])) {
       return reply.code(409).send({ error: "该作品已被审核或撤回，请刷新列表" });
     }
     let committed = false;
     try {
       if (permanentKey) {
-        try { await assetStorage.copy(item.objectKey!, permanentKey); }
+        try { await assetStorage.copy(copy!.key, permanentKey, copy!.mimeType); }
         catch (error) {
           if ((await repo.findGallery(appDb, item.id))?.status !== "pending") return reply.code(409).send({ error: "该作品已被审核或撤回，请刷新列表" });
           throw error;
@@ -268,6 +247,8 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       const changed = await appDb.transaction(async (tx) => {
         const asset = await repo.lockAsset(tx, item.assetId);
         if (!asset) return false;
+        const current = await repo.findGallery(tx, item.id);
+        if (current?.status !== "pending" || (copy && current.objectKey !== copy.key)) return false;
         const changed = await repo.reviewGallery(tx, item.id, {
           status: body.decision === "approve" ? "approved" : "rejected",
           objectKey: permanentKey,
@@ -276,15 +257,20 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
         });
         if (!changed) return false;
         if (body.decision === "approve") {
-          await queueTargets(tx, [{ backend: asset.storageBackend, key: asset.originalPath, assetId: asset.id, galleryId: item.id, reason: "review-original" }]);
+          const originalPath = personalAssetKey({ ...assetRetention, ownerUserId: asset.userId }, asset.userId, asset.id, asset.mimeType);
+          if (asset.originalPath !== originalPath || asset.storageBackend !== assetStorage.backend) {
+            await copyAssetObject(appDb, assetStorage, asset, originalPath);
+            await queueTargets(tx, [{ backend: asset.storageBackend, key: asset.originalPath, assetId: asset.id, galleryId: item.id, reason: "review-original" }]);
+          }
           await repo.replaceGalleryTags(tx, item.id, body.tagIds);
           await repo.updateAssetStorage(tx, item.assetId, {
-            originalPath: permanentKey!,
+            originalPath,
             storageBackend: assetStorage.backend,
             expiresAt: null
           });
         }
-        if (item.objectKey) await queueTargets(tx, [{ backend: assetStorage.backend, key: item.objectKey, assetId: asset.id, galleryId: item.id, reason: "review-pending" }]);
+        const reviewedSource = current.objectKey;
+        if (reviewedSource) await queueTargets(tx, [{ backend: assetStorage.backend, key: reviewedSource, assetId: asset.id, galleryId: item.id, reason: "review-pending" }]);
         await repo.writeAuditLog(tx, {
           actorUserId: admin.id,
           action: `gallery.${body.decision}`,

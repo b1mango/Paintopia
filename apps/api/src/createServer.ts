@@ -2,6 +2,7 @@ import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import Fastify, { type FastifyInstance } from "fastify";
+import { nanoid } from "nanoid";
 import { z } from "zod";
 import { createAppDatabase } from "./db/database.js";
 import { registerAdminImportRoutes } from "./routes/adminImport.js";
@@ -35,7 +36,7 @@ import { copyAssetObject } from "./services/assets.js";
 import { createContentSafetyMatcher } from "./services/contentSafety.js";
 import type { ImageProviderHealth } from "./services/imageGeneration.js";
 import { createProviderSecretCodec } from "./services/providerSecrets.js";
-import { HttpRequestError } from "./services/requestError.js";
+import { HttpRequestError, serviceError, ServiceRequestError } from "./services/requestError.js";
 export type { CreateServerOptions } from "./server/options.js";
 
 export async function createServer(options: CreateServerOptions): Promise<FastifyInstance> {
@@ -67,15 +68,20 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
 
   const app = Fastify({
     logger: false,
+    genReqId: () => nanoid(),
     trustProxy: true
   });
 
-  app.setErrorHandler((error, _request, reply) => {
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof z.ZodError) {
       return reply.code(400).send({ error: "请求参数无效", details: error.issues.map(({ path, message, code }) => ({ path, message, code })) });
     }
+    const status = (error as { statusCode?: number }).statusCode;
+    if (!status || status < 400 || status >= 500) {
+      const code = error instanceof ServiceRequestError ? error.code : "INTERNAL_ERROR";
+      return reply.code(status && status >= 500 && status <= 599 ? status : 500).send(serviceError(code, request.id));
+    }
     if (error instanceof HttpRequestError) return reply.code(error.statusCode).send({ error: error.message });
-    // Preserve Fastify's normal status handling for other errors.
     return reply.send(error);
   });
 

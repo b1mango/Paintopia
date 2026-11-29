@@ -78,9 +78,11 @@ it.each(["withdraw", "cleanup"])("protects the correct objects when %s overlaps 
       expect(run.json()).toMatchObject({ deletedAssets: 0, expiredGallery: 0 });
       resume();
       expect((await approval).statusCode).toBe(200);
-      expect((await findAsset(db, id))!).toMatchObject({ originalPath: target, expiresAt: null });
+      const original = (await findAsset(db, id))!;
+      expect(original).toMatchObject({ originalPath: expect.stringMatching(/^permanent\//), expiresAt: null });
+      expect(await storage.read(original.originalPath)).toEqual(png);
       expect(await findGalleryByAsset(db, id)).toMatchObject({ objectKey: target, status: "approved" });
-      expect(await storage.read(target)).toEqual(png);
+      expect(await storage.head(target)).toBeDefined();
     }
   } finally { resume(); await app.close(); }
 });
@@ -151,7 +153,7 @@ it("keeps approved ordinary-user art permanently, resets withdrawal to seven day
     const approved = await app.inject({ method: "PATCH", url: `/api/admin/gallery-review/${pending.json().id}`, headers: { cookie: cookies.get("owner")! }, payload: { decision: "approve", tagIds: ["illustration"] } });
     expect(approved.statusCode, approved.body).toBe(200);
     const permanent = (await findAsset(db, assetId))!;
-    expect(permanent.originalPath).toMatch(/^gallery\//);
+    expect(permanent.originalPath).toMatch(/^permanent\//);
     expect(permanent.expiresAt).toBeNull();
     // Simulate old database values that contradict permanent gallery membership.
     await db.execute("UPDATE assets SET expires_at = 1 WHERE id = ?", [assetId]);

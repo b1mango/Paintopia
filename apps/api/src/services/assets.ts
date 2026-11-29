@@ -7,7 +7,7 @@ import { type AppDatabase } from "../db/database.js";
 import * as repo from "../db/repository.js";
 import { HttpRequestError } from "./requestError.js";
 
-import { type AssetStorage } from "../services/assetStorage.js";
+import { createAssetStorage, type AssetStorage } from "./assetStorage.js";
 import { createMediaEdgeUrl, mediaEdgeClientExpiry } from "../services/mediaEdge.js";
 import { getUserEmailById } from "./users.js";
 
@@ -23,7 +23,7 @@ export async function listAssets(appDb: AppDatabase, userId: string, page?: numb
   // 320 is written alongside every thumbnail; legacy gaps fall back to the API thumbnail on the client.
   return Promise.all(assets.map(async asset => ({
     ...await serializeAsset(appDb, asset, asset.ownerEmail, byAsset.get(asset.id) ?? null, role === "admin" ? byCuratedAsset.get(asset.id) ?? null : undefined),
-    thumbnailEdgeUrl: asset.thumbPath ? createMediaEdgeUrl(`thumbnails/${asset.id}-320.webp`, now) : null,
+    thumbnailEdgeUrl: asset.thumbPath ? createMediaEdgeUrl(`thumbnails/${asset.id}-320.webp`, "image/webp", now) : null,
     thumbnailEdgeExpiresAt: mediaEdgeClientExpiry(now)
   })));
 }
@@ -54,16 +54,7 @@ export async function listGalleryItems(appDb: AppDatabase, userId: string, role:
   const items = (await repo.listGalleryWithAuthor(appDb))
     .filter((item) => item.status === "approved" || role === "admin" || item.userId === userId);
   const tags = await repo.listGalleryTags(appDb, items.map((item) => item.id));
-  const assets = items.length ? await appDb.query<{ id: string; thumbPath: string | null }>(
-    `SELECT id, thumb_path AS "thumbPath" FROM assets WHERE status = 'ready' AND id IN (${items.map(() => "?").join(",")})`, items.map(item => item.assetId)
-  ) : [];
-  const byId = new Map(assets.map(asset => [asset.id, asset.thumbPath]));
-  return Promise.all(items.map(async item => {
-    const serialized = await serializeGalleryItem(appDb, item, item.authorEmail, tags.get(item.id));
-    const key = byId.get(item.assetId);
-    const now = Date.now();
-    return { ...serialized, thumbnailEdgeUrl: key ? createMediaEdgeUrl(key, now) : null, thumbnailEdgeExpiresAt: mediaEdgeClientExpiry(now) };
-  }));
+  return Promise.all(items.map(item => serializeGalleryItem(appDb, item, item.authorEmail, tags.get(item.id))));
 }
 
 export async function serializeGalleryItem(
@@ -126,28 +117,33 @@ export function assetDisplayKey(assetId: string) {
 }
 
 export function galleryDisplayKey(galleryItemId: string) {
-  return `thumbnails/gallery-${galleryItemId}-display.webp`;
+  return `thumbnails/gallery-${galleryItemId}-clean-display.webp`;
+}
+
+export function galleryThumbnailKey(galleryItemId: string, small: boolean) {
+  return `thumbnails/gallery-${galleryItemId}-clean${small ? "-320" : ""}.webp`;
 }
 
 export function pendingGalleryKey(userId: string, galleryItemId: string, mimeType: string) {
-  return `pending/${userId}/${galleryItemId}.${storageExtension(mimeType)}`;
+  return `pending/${userId}/${galleryItemId}-clean.${storageExtension(mimeType)}`;
 }
 
-export function approvedGalleryKey(galleryItemId: string, sourceKey: string) {
-  const extension = path.extname(sourceKey).replace(/[^.a-z0-9]/gi, "") || ".png";
-  return `gallery/${galleryItemId}${extension}`;
+export function approvedGalleryKey(galleryItemId: string, mimeType: string) {
+  return `gallery/${galleryItemId}-clean.${storageExtension(mimeType)}`;
 }
 
-export function imageMimeType(bytes: Buffer) {
+export function galleryCopyMimeType(key: string | null) {
+  if (key?.endsWith("-clean.png")) return "image/png";
+  if (key?.endsWith("-clean.jpg")) return "image/jpeg";
+  if (key?.endsWith("-clean.webp")) return "image/webp";
+  if (key?.endsWith("-clean.gif")) return "image/gif";
+  return null;
+}
+
+export function detectGeneratedImageMimeType(bytes: Buffer) {
   const signature = bytes.toString("latin1", 0, 6);
   if (signature === "GIF87a" || signature === "GIF89a") return "image/gif";
-  if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
-    return "image/webp";
-  }
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    return "image/jpeg";
-  }
-  return "image/png";
+  return detectUploadedImageMimeType(bytes);
 }
 
 export function detectUploadedImageMimeType(bytes: Buffer): "image/png" | "image/jpeg" | "image/webp" | null {
@@ -174,7 +170,7 @@ export async function readStoredAsset(appDb: AppDatabase, storage: AssetStorage,
   return readStoredObject(appDb, storage, asset);
 }
 
-async function readStoredObject(
+export async function readStoredObject(
   appDb: AppDatabase,
   storage: AssetStorage,
   object: { originalPath: string; storageBackend: "local" | "r2" }
@@ -188,7 +184,10 @@ async function readStoredObject(
     }
     return readFile(resolvedAssetPath);
   }
-  return storage.read(object.originalPath);
+  const sourceStorage = object.storageBackend === "local" && storage.backend !== "local"
+    ? createAssetStorage(appDb.dataDir)
+    : storage;
+  return sourceStorage.read(object.originalPath);
 }
 
 export async function deleteStoredAsset(appDb: AppDatabase, storage: AssetStorage, asset: repo.AssetRecord) {

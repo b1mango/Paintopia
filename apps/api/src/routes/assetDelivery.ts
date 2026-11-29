@@ -97,9 +97,9 @@ export async function sendStorageObject(
   cacheControl = "private, max-age=3600",
   downloadFileName?: string
 ) {
-  const edgeUrl = storage.backend === "r2" ? createMediaEdgeUrl(key, Date.now(), downloadFileName) : null;
+  const edgeUrl = storage.backend === "r2" ? createMediaEdgeUrl(key, mimeType, Date.now(), downloadFileName) : null;
   if (edgeUrl) return reply.header("Cache-Control", "private, max-age=60").redirect(edgeUrl);
-  const signedUrl = await storage.createDownloadUrl(key, 300, downloadFileName);
+  const signedUrl = await storage.createDownloadUrl(key, 300, downloadFileName, mimeType);
   if (signedUrl) {
     return reply.header("Cache-Control", "private, max-age=120").redirect(signedUrl);
   }

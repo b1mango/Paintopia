@@ -3,19 +3,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/createServer.js";
+import { pngFixture } from "./imageFixtures.js";
 
 const onePixelPng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64"
 );
 
-const generatedPng = (() => {
-  const bytes = Buffer.alloc(24);
-  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(bytes);
-  bytes.writeUInt32BE(1024, 16);
-  bytes.writeUInt32BE(1024, 20);
-  return bytes;
-})();
+const generatedPng = await pngFixture(1024, 1024);
 
 const tempDirs: string[] = [];
 

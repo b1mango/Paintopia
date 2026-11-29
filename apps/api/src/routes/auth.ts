@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { INITIAL_USER_QUOTA } from "@paintopia/shared";
 import { type FastifyInstance } from "fastify";
 import { nanoid } from "nanoid";
@@ -23,6 +24,10 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: ServerContext) {
       return reply.code(429).send({ error: "登录尝试过于频繁，请稍后再试" });
     }
     const body = loginSchema.parse(request.body);
+    const account = createHash("sha256").update(body.email.toLowerCase()).digest("hex");
+    if (!await repo.consumeRateLimit(appDb, `login-account:${account}`, 20, 15 * 60 * 1000)) {
+      return reply.code(429).send({ error: "登录尝试过于频繁，请稍后再试" });
+    }
     const user = await getUserByEmail(appDb, body.email);
     if (!user || user.status !== "active" || !await verifyPasswordAsync(body.password, user.passwordHash)) {
       return reply.code(401).send({ error: "账号或密码不正确" });

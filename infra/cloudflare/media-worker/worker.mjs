@@ -1,16 +1,18 @@
 // Only signed image objects are accessible; authenticate even on a warm cache.
-const imageKey = /^(?:thumbnails\/[\w-]+\.webp|(?:temporary|pending|permanent)\/[\w-]+\/[\w-]+\.(?:png|jpe?g|webp)|gallery\/[\w-]+\.(?:png|jpe?g|webp))$/;
+const imageKey = /^(?:thumbnails\/[\w-]+\.webp|(?:temporary|pending|permanent)\/[\w-]+\/[\w-]+\.(?:png|jpe?g|webp|gif)|gallery\/[\w-]+\.(?:png|jpe?g|webp|gif))$/;
 export default {
   async fetch(request, env, ctx) {
     if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405});
     const url=new URL(request.url), key=url.searchParams.get('key')||'', expires=url.searchParams.get('expires')||'', signature=url.searchParams.get('signature')||'', download=url.searchParams.get('download')||'';
+    const mimeType=url.searchParams.get('mimeType')||'';
     const now=Math.floor(Date.now()/1000);
-    if(!imageKey.test(key)||!/^\d+$/.test(expires)||Number(expires)<now||Number(expires)>now+300||!/^[a-f0-9]{64}$/.test(signature)||!env.MEDIA_SIGNING_KEY|| (download&&!/^[\w.-]{1,150}$/.test(download)))return new Response(null,{status:403});
+    if(!imageKey.test(key)||!/^image\/(?:png|jpeg|webp|gif)$/.test(mimeType)||!/^\d+$/.test(expires)||Number(expires)<now||Number(expires)>now+300||!/^[a-f0-9]{64}$/.test(signature)||!env.MEDIA_SIGNING_KEY|| (download&&!/^[\w.-]{1,150}$/.test(download)))return new Response(null,{status:403});
     const signingKey=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.MEDIA_SIGNING_KEY),{name:'HMAC',hash:'SHA-256'},false,['verify']);
     const bytes=Uint8Array.from(signature.match(/../g),hex=>parseInt(hex,16));
-    const payload=`${key}\n${expires}${download?`\n${download}`:''}`;
+    const payload=`${key}\n${expires}\n${mimeType}\n${download}`;
     if(!await crypto.subtle.verify('HMAC',signingKey,bytes,new TextEncoder().encode(payload)))return new Response(null,{status:403});
     const headers=new Headers({'Cache-Control':`private,max-age=${Math.min(300,Math.max(0,Number(expires)-now))}`,'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Accept-Ranges':'bytes'});
+    headers.set('Content-Type',mimeType);
     if(download)headers.set('Content-Disposition',`attachment; filename="${download}"`);
     const cache=caches.default, cacheKey=new Request(`${url.origin}/objects/${key}`);
     let range=request.headers.get('Range');
@@ -18,7 +20,7 @@ export default {
     // Cloudflare cache serves byte ranges from complete cached objects.
     const cached=await cache.match(new Request(cacheKey,{headers:range?{Range:range}:{}}));
     if(cached && (!ifRange || ifRange===cached.headers.get("ETag")) && (!range||cached.status===206)) {
-      for(const name of ['Content-Type','Content-Length','Content-Range','ETag'])if(cached.headers.has(name))headers.set(name,cached.headers.get(name));
+      for(const name of ['Content-Length','Content-Range','ETag'])if(cached.headers.has(name))headers.set(name,cached.headers.get(name));
       headers.set('X-Paintopia-Cache','HIT');
       return new Response(request.method==='HEAD'?null:cached.body,{status:cached.status,headers});
     }
@@ -26,7 +28,6 @@ export default {
     const completeObject=fullGet?await env.ASSETS.get(key):null;
     const metadata=fullGet?completeObject:await env.ASSETS.head(key);
     if(!metadata)return new Response(null,{status:404,headers:{'Cache-Control':'no-store'}});
-    headers.set('Content-Type',metadata.httpMetadata?.contentType||({'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','webp':'image/webp'}[key.split('.').pop()]));
     headers.set('ETag',metadata.httpEtag);
     headers.set('X-Paintopia-Cache','MISS');
     if(ifRange && ifRange!==metadata.httpEtag)range=null;

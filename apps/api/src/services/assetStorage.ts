@@ -8,8 +8,10 @@ import {
   S3Client
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { createReadStream } from "node:fs";
 import { mkdir, readFile, readdir, stat, unlink, writeFile, copyFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 
 export type R2StorageConfig = {
   accountId: string;
@@ -28,6 +30,7 @@ export type AssetStorage = {
   inventory: () => AsyncIterable<string>;
   put: (key: string, bytes: Buffer, contentType: string) => Promise<void>;
   read: (key: string) => Promise<Buffer>;
+  readUpload: (key: string, maxBytes: number) => Promise<Buffer | undefined>;
   copy: (sourceKey: string, targetKey: string, contentType?: string) => Promise<void>;
   delete: (key: string) => Promise<void>;
   head: (key: string) => Promise<StoredObjectInfo | undefined>;
@@ -35,7 +38,8 @@ export type AssetStorage = {
   createDownloadUrl: (
     key: string,
     expiresInSeconds?: number,
-    downloadFileName?: string
+    downloadFileName?: string,
+    contentType?: string
   ) => Promise<string | null>;
 };
 
@@ -62,6 +66,13 @@ function createLocalStorage(dataDir: string): AssetStorage {
       await writeFile(target, bytes);
     },
     read: (key) => readFile(resolveKey(key)),
+    readUpload: async (key, maxBytes) => {
+      try {
+        return await readLimitedUpload(createReadStream(resolveKey(key), { end: maxBytes }), maxBytes);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    },
     copy: async (sourceKey, targetKey) => {
       const target = resolveKey(targetKey);
       await mkdir(path.dirname(target), { recursive: true });
@@ -98,6 +109,17 @@ export async function* localFiles(root: string, prefix = ""): AsyncGenerator<str
   }
 }
 
+async function readLimitedUpload(body: AsyncIterable<Buffer | Uint8Array>, maxBytes: number) {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of body) {
+    total += chunk.byteLength;
+    if (total > maxBytes) return undefined;
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, total);
+}
+
 function createR2Storage(config: R2StorageConfig): AssetStorage {
   const client = new S3Client({
     region: "auto",
@@ -130,6 +152,16 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
       const result = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
       if (!result.Body) throw new Error("Stored image has no response body");
       return Buffer.from(await result.Body.transformToByteArray());
+    },
+    readUpload: async (key, maxBytes) => {
+      try {
+        const result = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key, Range: `bytes=0-${maxBytes}` }));
+        if (!(result.Body instanceof Readable)) throw new Error("Stored image has no readable response body");
+        return await readLimitedUpload(result.Body, maxBytes);
+      } catch (error) {
+        const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+        if (status !== 404 && status !== 416) throw error;
+      }
     },
     copy: async (sourceKey, targetKey, contentType) => {
       await client.send(new CopyObjectCommand({
@@ -165,11 +197,12 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
       }),
       { expiresIn: expiresInSeconds }
     ),
-    createDownloadUrl: (key, expiresInSeconds = 300, downloadFileName) => getSignedUrl(
+    createDownloadUrl: (key, expiresInSeconds = 300, downloadFileName, contentType) => getSignedUrl(
       client,
       new GetObjectCommand({
         Bucket: config.bucket,
         Key: key,
+        ResponseContentType: contentType,
         ResponseContentDisposition: downloadFileName
           ? 'attachment; filename="' + downloadFileName.replace(/[^A-Za-z0-9._-]/g, "_") + '"'
           : undefined
