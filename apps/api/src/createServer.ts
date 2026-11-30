@@ -203,15 +203,17 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
 
   bootTiming.createServerMs = performance.now() - createServerStartedAt;
   bootTiming.bootMs = bootTiming.moduleLoadMs + bootTiming.createServerMs;
-  console.info(JSON.stringify({
-    event: "api.cold_start",
-    moduleLoadMs: roundTimingMs(bootTiming.moduleLoadMs),
-    dbInitMs: roundTimingMs(bootTiming.dbInitMs),
-    createServerMs: roundTimingMs(bootTiming.createServerMs),
-    bootMs: roundTimingMs(bootTiming.bootMs),
-    dbDialect: appDb.dialect,
-    dbRegion: extractDbRegion(options.databaseUrl)
-  }));
+  if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+    console.info(JSON.stringify({
+      event: "api.cold_start",
+      moduleLoadMs: roundTimingMs(bootTiming.moduleLoadMs),
+      dbInitMs: roundTimingMs(bootTiming.dbInitMs),
+      createServerMs: roundTimingMs(bootTiming.createServerMs),
+      bootMs: roundTimingMs(bootTiming.bootMs),
+      dbDialect: appDb.dialect,
+      dbRegion: extractDbRegion(options.databaseUrl)
+    }));
+  }
 
   return app;
 }

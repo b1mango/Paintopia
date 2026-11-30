@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { App } from "../src/app/App";
+import { App, preloadApp } from "../src/app/App";
 import type { PaintopiaUser } from "../src/app/appTypes";
 import { ApiRequestError, apiClient } from "../src/lib/apiClient";
 import { AUTH_SUMMARY_STORAGE_KEY } from "../src/lib/authSummary";
@@ -49,6 +49,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -163,6 +164,110 @@ describe("App auth summary boot flow", () => {
       id: "user-2",
       displayName: "bob",
       role: "user"
+    });
+  });
+
+  it("retries /auth/me with 1s, 2s, 4s backoff on non-401 errors and unlocks after retry succeeds", async () => {
+    await preloadApp();
+    vi.useFakeTimers();
+
+    window.history.replaceState({}, "", "/app/config");
+    localStorage.setItem(AUTH_SUMMARY_STORAGE_KEY, JSON.stringify({
+      id: "admin-1",
+      displayName: "cached-admin",
+      role: "admin"
+    }));
+
+    const meSpy = vi.spyOn(apiClient, "me")
+      .mockRejectedValueOnce(new ApiRequestError("服务暂时不可用", 503))
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce({
+        id: "admin-1",
+        email: "verified-admin@paintopia.local",
+        role: "admin",
+        quota: 88
+      });
+
+    render(<App />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(meSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
+    expect(screen.queryByText("连接服务器失败")).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "配置导航" })).not.toBeInTheDocument();
+
+    // 1s 后第 1 次自动重试，再次非 401 失败
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(meSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
+    expect(screen.queryByText("连接服务器失败")).not.toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "配置导航" })).not.toBeInTheDocument();
+
+    // 2s 后第 2 次自动重试成功，放开管理员界面并更新摘要
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(meSpy).toHaveBeenCalledTimes(3);
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "配置导航" })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(AUTH_SUMMARY_STORAGE_KEY) ?? "null")).toEqual({
+      id: "admin-1",
+      displayName: "verified-admin",
+      role: "admin"
+    });
+  });
+
+  it("shows error notice and retry button after 3 failed retries, keeps summary and admin gate, and recovers on manual retry", async () => {
+    await preloadApp();
+    vi.useFakeTimers();
+
+    window.history.replaceState({}, "", "/app/config");
+    const cached = { id: "admin-1", displayName: "cached-admin", role: "admin" };
+    localStorage.setItem(AUTH_SUMMARY_STORAGE_KEY, JSON.stringify(cached));
+
+    const meSpy = vi.spyOn(apiClient, "me")
+      .mockRejectedValueOnce(new ApiRequestError("网关超时", 504))
+      .mockRejectedValueOnce(new ApiRequestError("网关超时", 504))
+      .mockRejectedValueOnce(new ApiRequestError("网关超时", 504))
+      .mockRejectedValueOnce(new ApiRequestError("网关超时", 504))
+      .mockResolvedValueOnce({
+        id: "admin-1",
+        email: "recovered-admin@paintopia.local",
+        role: "admin",
+        quota: 88
+      });
+
+    render(<App />);
+    await act(async () => { await Promise.resolve(); });
+    expect(meSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(meSpy).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(meSpy).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText("连接服务器失败")).not.toBeInTheDocument();
+
+    // 第 3 次重试（间隔 4s）也失败后，展示错误与重试按钮
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(meSpy).toHaveBeenCalledTimes(4);
+    expect(screen.getByTestId("page-skeleton")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("连接服务器失败");
+    const retryButton = screen.getByRole("button", { name: "重试" });
+    expect(retryButton).toBeInTheDocument();
+
+    // 既不放开管理员界面，也不清除缓存摘要
+    expect(screen.queryByRole("navigation", { name: "配置导航" })).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(AUTH_SUMMARY_STORAGE_KEY) ?? "null")).toEqual(cached);
+
+    // 点击重试按钮后重新校验并成功恢复
+    fireEvent.click(retryButton);
+    await act(async () => { await Promise.resolve(); });
+    expect(meSpy).toHaveBeenCalledTimes(5);
+    expect(screen.queryByText("连接服务器失败")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("page-skeleton")).not.toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "配置导航" })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(AUTH_SUMMARY_STORAGE_KEY) ?? "null")).toEqual({
+      id: "admin-1",
+      displayName: "recovered-admin",
+      role: "admin"
     });
   });
 });

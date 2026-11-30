@@ -11,6 +11,7 @@ const dirs: string[] = [];
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -32,7 +33,7 @@ function parseServerTiming(header: string): Record<string, { dur?: number; desc?
 }
 
 describe("Server-Timing and cold-start instrumentation", () => {
-  it("reports cold boot timings only on the first request, exposes Server-Timing to CORS, and logs cold-start metrics", async () => {
+  it("reports cold boot timings only on the first request, exposes Server-Timing to CORS, and suppresses cold-start log in test env", async () => {
     const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-timing-"));
     dirs.push(dataDir);
     const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
@@ -47,19 +48,7 @@ describe("Server-Timing and cold-start instrumentation", () => {
     });
 
     try {
-      const coldLogCall = infoSpy.mock.calls.find(([line]) => typeof line === "string" && line.includes('"api.cold_start"'));
-      expect(coldLogCall).toBeDefined();
-      const coldLog = JSON.parse(coldLogCall![0] as string) as Record<string, unknown>;
-      expect(coldLog).toMatchObject({
-        event: "api.cold_start",
-        moduleLoadMs: 42.3,
-        dbDialect: "sqlite",
-        dbRegion: null
-      });
-      expect(typeof coldLog.dbInitMs).toBe("number");
-      expect(typeof coldLog.createServerMs).toBe("number");
-      expect(typeof coldLog.bootMs).toBe("number");
-      expect(coldLog.bootMs as number).toBeGreaterThanOrEqual(42.3);
+      expect(infoSpy).not.toHaveBeenCalled();
 
       const first = await app.inject({
         method: "GET",
@@ -89,6 +78,41 @@ describe("Server-Timing and cold-start instrumentation", () => {
       expect(secondTiming.cold).toBeUndefined();
       expect(secondTiming.db?.dur).toBe(0);
       expect(secondTiming.app?.dur).toBeGreaterThanOrEqual(0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("logs structured api.cold_start metrics outside the test environment", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "paintopia-timing-log-"));
+    dirs.push(dataDir);
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VITEST", "");
+    const infoSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+
+    const app = await createServer({
+      dataDir,
+      bootstrapEmail: "admin@paintopia.local",
+      bootstrapPassword: "test-password",
+      webOrigin: "https://paintopia.b1mango.cc",
+      sessionSecret: "test-secret",
+      moduleLoadMs: 42.3
+    });
+
+    try {
+      const coldLogCall = infoSpy.mock.calls.find(([line]) => typeof line === "string" && line.includes('"api.cold_start"'));
+      expect(coldLogCall).toBeDefined();
+      const coldLog = JSON.parse(coldLogCall![0] as string) as Record<string, unknown>;
+      expect(coldLog).toMatchObject({
+        event: "api.cold_start",
+        moduleLoadMs: 42.3,
+        dbDialect: "sqlite",
+        dbRegion: null
+      });
+      expect(typeof coldLog.dbInitMs).toBe("number");
+      expect(typeof coldLog.createServerMs).toBe("number");
+      expect(typeof coldLog.bootMs).toBe("number");
+      expect(coldLog.bootMs as number).toBeGreaterThanOrEqual(42.3);
     } finally {
       await app.close();
     }

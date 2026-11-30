@@ -27,9 +27,9 @@ const UsageLogView = lazyPage(() => import("./StatsView"), "UsageLogView");
 const ConfigView = lazyPage(() => import("./ConfigView"), "ConfigView");
 export const preloadAppPages = () => Promise.all([PromptLibraryView, GalleryView, AssetsView, ProfileView, SettingsView, UsageLogView, ConfigView].map(page => page.preload()));
 
-type AppShellProps = { user: PaintopiaUser; activeModule?: ModuleId; authVerified?: boolean; onNavigate?: (moduleId: ModuleId) => void; onLogout?: () => void };
+type AppShellProps = { user: PaintopiaUser; activeModule?: ModuleId; authVerified?: boolean; authVerifyFailed?: boolean; onRetryAuth?: () => void; onNavigate?: (moduleId: ModuleId) => void; onLogout?: () => void };
 
-export function AppShell({ user, activeModule = "create", authVerified = true, onNavigate, onLogout }: AppShellProps) {
+export function AppShell({ user, activeModule = "create", authVerified = true, authVerifyFailed = false, onRetryAuth, onNavigate, onLogout }: AppShellProps) {
   const { theme, language, reduceMotion, setTheme, setLanguage, setReduceMotion } = useUiStore();
   const resolvedTheme = useResolvedTheme();
 
@@ -363,7 +363,7 @@ export function AppShell({ user, activeModule = "create", authVerified = true, o
       {pendingLibraryPrompt !== null ? <PromptApplyDialog currentPrompt={prompt} incomingPrompt={pendingLibraryPrompt} onApply={text => { setPrompt(text); onNavigate?.("create"); }} onClose={() => setPendingLibraryPrompt(null)} /> : null}
       <main className={`${shell.main} ${isCreate ? shell.createMain : shell.pageMain}`}>
         <div className={`${shell.content} ${isCreate ? shell.createContent : shell.pageContent}`} key={activeModule.startsWith("config") ? "config" : activeModule}>
-          {!authVerified ? <PageSkeleton activeModule={activeModule} /> : <>
+          {!authVerified ? <PageSkeleton activeModule={activeModule} verifyFailed={authVerifyFailed} onRetry={onRetryAuth} /> : <>
           {isCreate ? <CreateView prompt={prompt} setPrompt={setPrompt}
             files={files} setFiles={(next) => { restoredSource.current = null; setFiles(next); }}
             assetIds={assetIds} setAssetIds={(next) => { restoredSource.current = null; setAssetIds(next); }}
@@ -399,23 +399,34 @@ export function AppShell({ user, activeModule = "create", authVerified = true, o
   );
 }
 
-function PageSkeleton({ activeModule }: { activeModule: ModuleId }) {
+function PageSkeleton({ activeModule, verifyFailed, onRetry }: { activeModule: ModuleId; verifyFailed?: boolean; onRetry?: () => void }) {
+  const errorNotice = verifyFailed ? (
+    <div className={shell.skeletonErrorBar} role="alert">
+      <span>连接服务器失败</span>
+      <button type="button" className={shell.skeletonRetryButton} onClick={onRetry}>重试</button>
+    </div>
+  ) : null;
+
   if (activeModule === "create") {
     return (
-      <div className={shell.skeletonCreate} data-testid="page-skeleton" role="status" aria-busy="true" aria-label="正在校验登录状态">
-        <div className={shell.skeletonRail} aria-hidden="true">
-          {[0, 1, 2, 3, 4].map((index) => <div key={index} className={`${shell.skeletonThumb} ${shell.skeletonBlock}`} />)}
-        </div>
-        <div className={shell.skeletonStageWrap} aria-hidden="true">
-          <div className={`${shell.skeletonStage} ${shell.skeletonBlock}`} />
-          <div className={`${shell.skeletonComposer} ${shell.skeletonBlock}`} />
+      <div className={shell.skeletonCreateWrap} data-testid="page-skeleton" aria-busy={!verifyFailed}>
+        {errorNotice}
+        <div className={shell.skeletonCreate} role={verifyFailed ? undefined : "status"} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+          <div className={shell.skeletonRail} aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((index) => <div key={index} className={`${shell.skeletonThumb} ${shell.skeletonBlock}`} />)}
+          </div>
+          <div className={shell.skeletonStageWrap} aria-hidden="true">
+            <div className={`${shell.skeletonStage} ${shell.skeletonBlock}`} />
+            <div className={`${shell.skeletonComposer} ${shell.skeletonBlock}`} />
+          </div>
         </div>
       </div>
     );
   }
   if (activeModule === "gallery" || activeModule === "assets" || activeModule === "prompt-library") {
     return (
-      <div className={shell.skeletonPage} data-testid="page-skeleton" role="status" aria-busy="true" aria-label="正在校验登录状态">
+      <div className={shell.skeletonPage} data-testid="page-skeleton" role={verifyFailed ? undefined : "status"} aria-busy={!verifyFailed} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+        {errorNotice}
         <div className={`${shell.skeletonToolbar} ${shell.skeletonBlock}`} aria-hidden="true" />
         <div className={shell.skeletonGrid} aria-hidden="true">
           {[0, 1, 2, 3, 4, 5].map((index) => <div key={index} className={`${shell.skeletonCard} ${shell.skeletonBlock}`} />)}
@@ -424,7 +435,8 @@ function PageSkeleton({ activeModule }: { activeModule: ModuleId }) {
     );
   }
   return (
-    <div className={shell.skeletonPanel} data-testid="page-skeleton" role="status" aria-busy="true" aria-label="正在校验登录状态">
+    <div className={shell.skeletonPanel} data-testid="page-skeleton" role={verifyFailed ? undefined : "status"} aria-busy={!verifyFailed} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+      {errorNotice}
       <div className={`${shell.skeletonLine} ${shell.skeletonLineShort} ${shell.skeletonBlock}`} aria-hidden="true" />
       <div className={`${shell.skeletonLine} ${shell.skeletonBlock}`} aria-hidden="true" />
       <div className={`${shell.skeletonLine} ${shell.skeletonBlock}`} aria-hidden="true" />

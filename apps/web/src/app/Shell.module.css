@@ -69,6 +69,45 @@
   min-height: 60vh;
 }
 
+.skeletonCreateWrap {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.skeletonErrorBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-2);
+  background: var(--sheet);
+  color: var(--danger-ink);
+  font-size: 13px;
+}
+
+.skeletonCreateWrap > .skeletonErrorBar {
+  margin: 12px 16px 0;
+}
+
+.skeletonRetryButton {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--hair-2);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  transition: border-color var(--t-touch) var(--ease), color var(--t-touch) var(--ease);
+}
+
+.skeletonRetryButton:hover {
+  border-color: var(--seal);
+  color: var(--seal);
+}
+
 .skeletonCreate {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
