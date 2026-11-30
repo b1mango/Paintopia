@@ -13,10 +13,14 @@ function imageDecoder(bytes: Buffer, mimeType: string) {
 }
 
 async function imageFrameDimensions(image: Sharp) {
-  const { width, height, pageHeight } = await image.metadata();
+  const { width, height, pageHeight, pages } = await image.metadata();
   const frameHeight = pageHeight ?? height;
   if (width * frameHeight > MAX_FRAME_PIXELS) throw new Error("Image frame exceeds pixel limit");
-  return { width, height: frameHeight };
+  return {
+    width,
+    height: frameHeight,
+    pages: typeof pages === "number" && Number.isInteger(pages) && pages > 0 ? pages : 1
+  };
 }
 
 export async function validateImageDecode(bytes: Buffer, mimeType: string) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IMAGE_SIZE_PRESETS, resolveImageSize, parsePixelSize, validateImageSize, inferImageResolution, inferImageAspectRatio, calculateImageQuotaCost } from "../src/mediaSize.js";
+import { IMAGE_SIZE_PRESETS, resolveImageSize, parsePixelSize, validateImageSize, inferImageResolution, inferImageAspectRatio, calculateImageQuotaCost, checkGifCanvasBudget, GIF_MAX_CANVAS_PIXELS, GIF_MAX_FRAME_EDGE } from "../src/mediaSize.js";
 
 describe("shared image size and quota contract", () => {
   it("resolves and round-trips every preset on a 16 pixel grid", () => {
@@ -45,5 +45,48 @@ describe("pricing boundaries", () => {
     expect(() => validateImageSize("8192x4112")).toThrow();
     expect(() => validateImageSize("8208x16")).toThrow();
     expect(() => validateImageSize("1281x800")).toThrow();
+  });
+});
+
+describe("GIF composite canvas budget", () => {
+  it("allows auto size and exact canvas boundaries", () => {
+    expect(checkGifCanvasBudget("auto", 16)).toEqual({ ok: true, maxFrames: 16 });
+    expect(checkGifCanvasBudget("1024x1024", 7)).toEqual({ ok: true, maxFrames: 7 });
+    expect(checkGifCanvasBudget("512x512", 16)).toEqual({ ok: true, maxFrames: 16 });
+    // Exact 8,294,400 budget: 2880 * 1440 * 2 = 8,294,400
+    expect(2880 * 1440 * 2).toBe(GIF_MAX_CANVAS_PIXELS);
+    expect(checkGifCanvasBudget("2880x1440", 2)).toEqual({ ok: true, maxFrames: 2 });
+  });
+
+  it("rejects frames exceeding canvas budget and reports allowed max frames", () => {
+    const over = checkGifCanvasBudget("1024x1024", 8);
+    expect(over.ok).toBe(false);
+    if (!over.ok) {
+      expect(over.reason).toBe("canvas");
+      expect(over.maxFrames).toBe(7);
+      expect(over.message).toContain("最多支持 7 帧");
+    }
+  });
+
+  it("rejects 4K presets that cannot fit 2 frames and suggests a 1K preset", () => {
+    const over4k = checkGifCanvasBudget("3312x2480", 16);
+    expect(over4k.ok).toBe(false);
+    if (!over4k.ok) {
+      expect(over4k.reason).toBe("canvas");
+      expect(over4k.maxFrames).toBe(0);
+      expect(over4k.message).toContain("1024x768");
+      expect(over4k.message).toContain("最多 10 帧");
+    }
+  });
+
+  it("rejects single-frame edges over 3840px even within total pixel budget", () => {
+    const wide = checkGifCanvasBudget("3856x512", 2);
+    expect(3856 * 512 * 2).toBeLessThan(GIF_MAX_CANVAS_PIXELS);
+    expect(wide.ok).toBe(false);
+    if (!wide.ok) {
+      expect(wide.reason).toBe("edge");
+      expect(wide.maxFrames).toBe(0);
+      expect(wide.message).toContain(String(GIF_MAX_FRAME_EDGE));
+    }
   });
 });

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import type { GeneratedAsset, ImageModelCapability } from "../../lib/apiClient";
-import { artMeta, dayLabel } from "../../lib/artMeta";
+import { artFormatMismatch, artMeta, dayLabel, GIF_FORMAT_MISMATCH_NOTICE } from "../../lib/artMeta";
 import { useModalFocus } from "../../lib/useModalFocus";
 import { smallThumbnail, smallThumbnailFallback } from "../../lib/thumbnail";
 import { Viewer, type ViewerItem } from "../../components/Viewer";
 import { PromptOptimizerDialog } from "../promptTools/PromptOptimizerDialog";
 import { HistoryGallery } from "../history/HistoryGallery";
-import { capabilityKey, imageOutputError, MAX_REFERENCE_IMAGES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_TOTAL_BYTES, type ImageOutputOptions } from "../../app/creationShared";
+import { capabilityKey, effectivePixelSize, imageOutputError, MAX_REFERENCE_IMAGES, MAX_REFERENCE_IMAGE_BYTES, MAX_REFERENCE_TOTAL_BYTES, type ImageOutputOptions } from "../../app/creationShared";
 import { Composer } from "./Composer";
 import { Stage } from "./Stage";
 import { Enso } from "./Enso";
@@ -55,7 +55,8 @@ export function CreateView(props: CreateViewProps) {
   const [referenceMessage, setReferenceMessage] = useState("");
   const capability = props.imageCapabilities.find((item) => capabilityKey(item) === props.imageModel);
   const referenceCount = props.files.length + props.assetIds.length;
-  const canGenerate = !props.isGenerating && Boolean(props.prompt.trim()) && Boolean(capability) && !imageOutputError(capability?.imageCapabilities, props.outputOptions);
+  const currentSize = effectivePixelSize(props.imageWidth, props.imageHeight);
+  const canGenerate = !props.isGenerating && Boolean(props.prompt.trim()) && Boolean(capability) && !imageOutputError(capability?.imageCapabilities, props.outputOptions, currentSize);
   const overlayOpen = optimizerOpen || pickerOpen || viewer !== null;
 
   // Latest props for window-level listeners without re-binding them every render.
@@ -160,6 +161,7 @@ export function CreateView(props: CreateViewProps) {
       prompt: item.prompt,
       date: dayLabel(item.createdAt),
       meta: artMeta(item),
+      notice: artFormatMismatch(item) ? GIF_FORMAT_MISMATCH_NOTICE : undefined,
       downloadUrl: `/api/assets/${encodeURIComponent(item.id)}/download`
     }))
     : props.previewImageUrl ? [{ id: "preview", imageUrl: props.previewImageUrl, prompt: props.prompt }] : [];
@@ -253,7 +255,8 @@ function ReferencePicker({ assets, selected, full, onToggle, onClose }: { assets
     thumbnailUrl: smallThumbnail(item),
     prompt: item.prompt,
     date: dayLabel(item.createdAt),
-    meta: artMeta(item)
+    meta: artMeta(item),
+    notice: artFormatMismatch(item) ? GIF_FORMAT_MISMATCH_NOTICE : undefined
   }));
 
   return (

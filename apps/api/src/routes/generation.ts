@@ -12,7 +12,7 @@ import {
   type UserRecord
 } from "../services/authService.js";
 import { imageResolutionFromModelId } from "../services/imageCapabilities.js";
-import { filterImageProvidersByResolution, generateImagesWithProvider, getImageProviders, ImageGenerationStage, imageOutputMetrics, ImageProviderRunError, ImageProviderRunMetrics, imageRequestModel, InsufficientQuotaError, markImageProviderHealthy, markImageProviderUnhealthy, normalizeImageRequestParams, persistGeneratedImages, shouldCooldownImageProviderError, summarizeFailedImageRuns, withImageRuntimeMetrics } from "../services/imageGeneration.js";
+import { filterGifProviders, filterImageProvidersByResolution, formatMismatchWarning, generateImagesWithProvider, getImageProviders, ImageGenerationStage, imageOutputMetrics, ImageProviderRunError, ImageProviderRunMetrics, imageRequestModel, InsufficientQuotaError, markImageProviderHealthy, markImageProviderUnhealthy, normalizeImageRequestParams, persistGeneratedImages, shouldCooldownImageProviderError, summarizeFailedImageRuns, withImageRuntimeMetrics } from "../services/imageGeneration.js";
 import { getRequestedImageCount, imageRequestResolution } from "../services/imageParams.js";
 import { calculateImageGenerationQuotaCost, consumeImageGenerationQuota, getUserQuota } from "../services/quota.js";
 import { generationFailure, HttpRequestError, serviceError, serviceErrors } from "../services/requestError.js";
@@ -46,7 +46,12 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
     const providerSelection = await getImageProviders(appDb, providerSecrets, body.providerId, imageProviderHealth, ["generations", "responses", "chat_completions"], requestedModel, requestedResolution);
     const resolutionSelection = await filterImageProvidersByResolution(providerSelection.providers, requestedResolution);
     providerSelection.skipped.push(...resolutionSelection.skipped);
-    const providers = resolutionSelection.providers;
+    const gifSelection = filterGifProviders(resolutionSelection.providers, body.params);
+    if (!gifSelection.ok) {
+      return { statusCode: 400, payload: { error: gifSelection.error } };
+    }
+    providerSelection.skipped.push(...gifSelection.skipped);
+    const providers = gifSelection.providers;
     body.params = { ...body.params, requestId, providerId: providers[0]?.id ?? null, providerName: providers[0]?.name ?? null, model: providers[0]?.model ?? requestedModel };
     const quotaCost = await calculateImageGenerationQuotaCost(appDb, body.params);
 
@@ -153,6 +158,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
             });
 
             markImageProviderHealthy(imageProviderHealth, provider.id);
+            const warning = formatMismatchWarning(assets);
 
             return {
               statusCode: 200,
@@ -165,6 +171,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
                 skippedProviders: providerSelection.skipped,
                 quotaCost: settledCost,
                 remainingQuota,
+                ...(warning ? { warning } : {}),
                 assets
               }
             };
@@ -237,12 +244,17 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
     if (job.status === "failed" && assets.length === 0) {
       return { status: "failed", ...generationFailure(safeJsonParse(job.paramsJson), request.id) };
     }
+    const serializedAssets = await Promise.all(assets.map(asset => serializeAsset(appDb, asset, user.email)));
+    const warnings = [
+      job.status === "failed" ? serviceErrors.IMAGE_SETTLEMENT_FAILED : undefined,
+      formatMismatchWarning(serializedAssets)
+    ].filter((value): value is string => Boolean(value));
     return {
       status: "succeeded",
       jobId: job.id,
-      assets: await Promise.all(assets.map(asset => serializeAsset(appDb, asset, user.email))),
+      assets: serializedAssets,
       remainingQuota: await getUserQuota(appDb, user.id),
-      ...(job.status === "failed" ? { warning: serviceErrors.IMAGE_SETTLEMENT_FAILED } : {})
+      ...(warnings.length ? { warning: warnings.join("；") } : {})
     };
   });
 
@@ -328,7 +340,12 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
       const providerSelection = await getImageProviders(appDb, providerSecrets, editInput.providerId, imageProviderHealth, ["edits", "generations", "responses", "chat_completions"], requestedModel, requestedResolution);
       const resolutionSelection = await filterImageProvidersByResolution(providerSelection.providers, requestedResolution);
       providerSelection.skipped.push(...resolutionSelection.skipped);
-      const providers = [...resolutionSelection.providers].sort((a, b) => Number(a.mode === "generations") - Number(b.mode === "generations")).map(provider => provider.mode === "generations" ? { ...provider, mode: "edits" as const } : provider);
+      const gifSelection = filterGifProviders(resolutionSelection.providers, editInput.params);
+      if (!gifSelection.ok) {
+        return reply.code(400).send({ error: gifSelection.error });
+      }
+      providerSelection.skipped.push(...gifSelection.skipped);
+      const providers = [...gifSelection.providers].sort((a, b) => Number(a.mode === "generations") - Number(b.mode === "generations")).map(provider => provider.mode === "generations" ? { ...provider, mode: "edits" as const } : provider);
       const quotaCost = await calculateImageGenerationQuotaCost(appDb, editInput.params);
 
       if (providerSelection.providers.length > 0 && providers.length === 0) {
@@ -439,6 +456,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
               });
 
               markImageProviderHealthy(imageProviderHealth, provider.id);
+              const warning = formatMismatchWarning(assets);
 
               return {
                 jobId,
@@ -449,6 +467,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
                 skippedProviders: providerSelection.skipped,
                 quotaCost: settledCost,
                 remainingQuota,
+                ...(warning ? { warning } : {}),
                 assets
               };
             }

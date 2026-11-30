@@ -298,9 +298,9 @@ it("forwards GIF parameters from multipart edits through the selected GPT Image 
   const { app, cookie } = await setup();
   const assetId = await reviewReference(app, cookie);
   const model = "gpt-image-2.6-flare";
-  const created = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: "image", name: "test", baseUrl: provider.baseUrl, apiKey: "mock", model, mode: "generations" } });
+  const created = await app.inject({ method: "POST", url: "/api/admin/providers", headers: { cookie }, payload: { kind: "image", name: "test", baseUrl: provider.baseUrl, apiKey: "mock", model, mode: "generations", imageCapabilities: { gifVerified: true } } });
   expect(created.statusCode).toBe(201);
-  const gif = await sharp({ create: { width: 16, height: 16, channels: 3, background: "blue" } }).gif().toBuffer();
+  const gif = await sharp({ create: { width: 16, height: 32, pageHeight: 16, channels: 3, background: "blue" } }).gif({ delay: [100, 100], keepDuplicateFrames: true }).toBuffer();
   const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: gif.toString("base64") }] })));
   vi.stubGlobal("fetch", fetcher);
 

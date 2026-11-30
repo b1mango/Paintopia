@@ -1,5 +1,5 @@
 import { type ImageModelCapability, type QuotaPricingRule } from "../lib/apiClient";
-import { calculateImageQuotaCost, type ImageProviderCapabilities } from "@paintopia/shared";
+import { calculateImageQuotaCost, checkGifCanvasBudget, type GifCanvasBudgetResult, type ImageProviderCapabilities } from "@paintopia/shared";
 
 export const IMAGE_RESOLUTION_OPTIONS = ["1K", "2K", "4K"] as const;
 /** 新会话默认精度；从「自动」切到具体比例时也落在这一档。 */
@@ -43,7 +43,16 @@ export function getEstimatedQuotaCost(rules: QuotaPricingRule[], resolution: str
 /** 输出格式与 GIF 帧参数；帧参数存原始输入文本，便于即时校验越界。complexity 为 "auto" 时不发送。 */
 export type ImageOutputOptions = { format: string; complexity: string; frameCount: string; frameDurationMs: string };
 
-export const DEFAULT_IMAGE_OUTPUT_OPTIONS: ImageOutputOptions = { format: "png", complexity: "auto", frameCount: "8", frameDurationMs: "100" };
+export const DEFAULT_IMAGE_OUTPUT_OPTIONS: ImageOutputOptions = { format: "png", complexity: "auto", frameCount: "6", frameDurationMs: "100" };
+
+/** 把创作页宽高输入规整为提交时的像素尺寸；均留空表示 auto。 */
+export function effectivePixelSize(width: string, height: string): string | undefined {
+  if (!width.trim() && !height.trim()) return "auto";
+  const w = Number(width);
+  const h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return undefined;
+  return `${Math.max(16, Math.round(w / 16) * 16)}x${Math.max(16, Math.round(h / 16) * 16)}`;
+}
 
 /** 当前模型支持所选格式时才返回它；不支持输出格式的模型返回 undefined。 */
 function activeOutputFormat(capabilities: ImageProviderCapabilities | undefined, options: ImageOutputOptions) {
@@ -55,14 +64,30 @@ export function gifLimits(capabilities: ImageProviderCapabilities | undefined, o
   return activeOutputFormat(capabilities, options) === "gif" ? capabilities?.gif : undefined;
 }
 
-/** GIF 帧参数越界时的提示；无问题返回空串。 */
-export function imageOutputError(capabilities: ImageProviderCapabilities | undefined, options: ImageOutputOptions) {
+/** 计算当前尺寸下的 GIF 合成画布预算及允许的最大帧数。 */
+export function gifBudgetForSize(
+  capabilities: ImageProviderCapabilities | undefined,
+  options: ImageOutputOptions,
+  size?: string
+): GifCanvasBudgetResult | undefined {
+  const limits = gifLimits(capabilities, options);
+  if (!limits || !size) return undefined;
+  const frameCount = /^\d+$/.test(options.frameCount) ? Number(options.frameCount) : limits.minFrames;
+  return checkGifCanvasBudget(size, frameCount, limits);
+}
+
+/** GIF 帧参数或画布预算越界时的提示；无问题返回空串。 */
+export function imageOutputError(capabilities: ImageProviderCapabilities | undefined, options: ImageOutputOptions, size?: string) {
   const limits = gifLimits(capabilities, options);
   if (!limits) return "";
   const frameCount = Number(options.frameCount);
   const frameDuration = Number(options.frameDurationMs);
   if (!/^\d+$/.test(options.frameCount) || frameCount < limits.minFrames || frameCount > limits.maxFrames) return `帧数需为 ${limits.minFrames}–${limits.maxFrames} 的整数`;
   if (!/^\d+$/.test(options.frameDurationMs) || frameDuration < limits.minFrameDurationMs) return `每帧时长需为不小于 ${limits.minFrameDurationMs} 的整数`;
+  if (size) {
+    const budget = checkGifCanvasBudget(size, frameCount, limits);
+    if (!budget.ok) return budget.message;
+  }
   return "";
 }
 

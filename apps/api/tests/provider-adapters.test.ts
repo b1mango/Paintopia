@@ -8,7 +8,7 @@ describe("image provider adapter", () => {
     ["gpt-image-2.6-sunburst", "edits"]
   ] as const)("maps GPT Image 2.6 parameters for %s via %s", async (model, mode) => {
     const fetchImpl = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: "R0lGODlh" }] })));
-    const config = { id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model, mode, maxConcurrency: 1 };
+    const config = { id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model, mode, maxConcurrency: 1, imageCapabilities: { gifVerified: true } };
     const fields = { size: "512x512", quality: "xhigh", complexity: "medium", background: "opaque", output_format: "gif", frame_count: 8, frame_duration_ms: 2300, n: 1 };
     const params = { ...fields, resolution: "1K", ...(mode === "edits" ? { image: new Blob(["reference"], { type: "image/png" }) } : {}) };
     const result = await callImageProvider(config, { prompt: "misty valley", params }, fetchImpl);
@@ -31,10 +31,17 @@ describe("image provider adapter", () => {
     [{ output_format: "gif", frame_count: 17 }, "frame_count"],
     [{ output_format: "gif", frame_duration_ms: 10 }, "frame_duration_ms"],
     [{ output_format: "png", frame_count: 4 }, "仅支持 GIF"],
-    [{ output_format: "gif", mask: new Blob(["mask"]) }, "不支持蒙版"]
+    [{ output_format: "gif", mask: new Blob(["mask"]) }, "不支持蒙版"],
+    [{ output_format: "gif", size: "1024x1024", frame_count: 8 }, "最多支持 7 帧"]
   ])("rejects invalid GIF parameters before the upstream call", async (params, message) => {
     const fetchImpl = vi.fn<typeof fetch>();
-    await expect(callImageProvider({ id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model: "gpt-image-2.6-flare", mode: "generations", maxConcurrency: 1 }, { prompt: "misty valley", params }, fetchImpl)).rejects.toThrow(message);
+    await expect(callImageProvider({ id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model: "gpt-image-2.6-flare", mode: "generations", maxConcurrency: 1, imageCapabilities: { gifVerified: true } }, { prompt: "misty valley", params }, fetchImpl)).rejects.toThrow(message);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects GIF requests when the channel has not enabled gifVerified", async () => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    await expect(callImageProvider({ id: "p1", name: "Images", baseUrl: "https://example.com/v1", apiKey: "mock", model: "gpt-image-2.6-flare", mode: "generations", maxConcurrency: 1 }, { prompt: "misty valley", params: { size: "512x512", output_format: "gif", frame_count: 4 } }, fetchImpl)).rejects.toThrow("当前渠道未开通 GIF 动图输出");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

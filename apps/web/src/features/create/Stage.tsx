@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Download, Eraser, ImagePlus, Maximize2, RotateCcw, Send } from "lucide-react";
 import { apiClient, type GeneratedAsset } from "../../lib/apiClient";
-import { artSize, formatBytes, QUALITY_LABELS } from "../../lib/artMeta";
+import { artFormatLabel, artFormatMismatch, artSize, formatBytes, GIF_FORMAT_MISMATCH_NOTICE, QUALITY_LABELS } from "../../lib/artMeta";
 import { smallThumbnail, smallThumbnailFallback } from "../../lib/thumbnail";
 import { formatDuration } from "../../app/formatters";
 import { Enso } from "./Enso";
@@ -83,7 +83,9 @@ export function Stage(props: StageProps) {
   const meta = asset ? (() => {
     const params = asset.params ?? {};
     const size = artSize(asset);
+    const format = artFormatLabel(asset);
     return [
+      format ?? "",
       size ? `${size.width} × ${size.height}` : "",
       asset.sizeBytes != null && asset.sizeBytes > 0 ? formatBytes(asset.sizeBytes) : "",
       typeof params.resolution === "string" && params.resolution !== "auto" ? params.resolution : "",
@@ -92,6 +94,7 @@ export function Stage(props: StageProps) {
       typeof params.model === "string" ? params.model : ""
     ].filter(Boolean).join(" · ");
   })() : "";
+  const formatMismatch = asset ? artFormatMismatch(asset) : undefined;
   const shareState = asset ? shared[asset.id] ?? (asset.gallerySynced || asset.galleryItemId || asset.galleryStatus ? "done" : undefined) : undefined;
 
   return (
@@ -164,6 +167,7 @@ export function Stage(props: StageProps) {
                 <span className={styles.stamp} aria-hidden="true">成</span>
                 <div className={styles.captionText}>
                   {meta ? <p className={styles.meta}>{meta}</p> : null}
+                  {formatMismatch ? <p className={styles.formatWarning} role="status">{GIF_FORMAT_MISMATCH_NOTICE}</p> : null}
                 </div>
                 <div className={styles.acts}>
                   <button type="button" className={styles.tbtn} onClick={() => props.onZoom(artRef.current?.getBoundingClientRect() ?? null)}><Maximize2 size={14} aria-hidden="true" />观画</button>

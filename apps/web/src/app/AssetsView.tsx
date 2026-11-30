@@ -4,7 +4,7 @@ import { justifiedLayout } from "../lib/justifiedLayout";
 import { useMediaFeed } from "../lib/useMediaFeed";
 import { feedThumbnail, feedThumbnailFallback } from "../lib/thumbnail";
 import { apiClient, type GeneratedAsset } from "../lib/apiClient";
-import { artMeta, dayLabel } from "../lib/artMeta";
+import { artFormatMismatch, artMeta, dayLabel, GIF_FORMAT_MISMATCH_NOTICE } from "../lib/artMeta";
 import { Viewer, type ViewerItem } from "../components/Viewer";
 import { Enso } from "../features/create/Enso";
 import { promptLibraryApi } from "../features/prompts/promptLibraryApi";
@@ -94,6 +94,7 @@ export function AssetsView({ refreshKey, showOwner, account, canCurate = false, 
     author: showOwner ? item.ownerEmail ?? item.ownerName : undefined,
     date: dayLabel(item.createdAt),
     meta: artMeta(item),
+    notice: artFormatMismatch(item) ? GIF_FORMAT_MISMATCH_NOTICE : undefined,
     downloadUrl: `/api/assets/${encodeURIComponent(item.id)}/download`
   }));
   const assetOf = (item: ViewerItem) => items.find(asset => asset.id === item.id)!;

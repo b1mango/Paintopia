@@ -36,6 +36,7 @@ export async function serializeAsset(appDb: AppDatabase, asset: repo.AssetRecord
     imageUrl: `/api/assets/${asset.id}/original`,
     displayUrl: `/api/assets/${asset.id}/display`,
     thumbnailUrl: `/api/assets/${asset.id}/thumbnail`,
+    mimeType: asset.mimeType,
     sizeBytes: asset.sizeBytes ?? null,
     ownerName: displayAuthorName(email),
     ownerEmail: email || null,
@@ -65,6 +66,7 @@ export async function serializeGalleryItem(
 ) {
   const email = authorEmail ?? await getUserEmailById(appDb, item.userId) ?? "";
   const tags = knownTags ?? (await repo.listGalleryTags(appDb, [item.id])).get(item.id) ?? [];
+  const mimeType = galleryCopyMimeType(item.objectKey);
   return {
     id: item.id,
     assetId: item.assetId,
@@ -72,6 +74,7 @@ export async function serializeGalleryItem(
     imageUrl: `/api/gallery/${item.id}/image`,
     displayUrl: `/api/gallery/${item.id}/display`,
     thumbnailUrl: `/api/gallery/${item.id}/thumbnail`,
+    ...(mimeType ? { mimeType } : {}),
     authorName: displayAuthorName(email),
     title: item.title,
     prompt: item.prompt,

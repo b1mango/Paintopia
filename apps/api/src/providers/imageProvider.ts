@@ -1,7 +1,7 @@
 import { observeImageRequests, type UpstreamRequestSnapshot } from "./requestSnapshot.js";
 import { normalizeImageProviderConfig, type ImageProviderConfig } from "@paintopia/shared";
 import { Buffer } from "node:buffer";
-import { image26OutputParams, isImage26Model, modelImageCapabilities } from "../services/imageParams.js";
+import { image26OutputParams, isImage26Model, modelImageCapabilities, validateGifCanvasBudget } from "../services/imageParams.js";
 
 export type ImageGenerationInput = {
   prompt: string;
@@ -690,7 +690,11 @@ function appendImage26OutputParams(provider: ImageProviderConfig, target: Record
 
 function validateImageProviderRequest(provider: ImageProviderConfig, params: Record<string, unknown>) {
   const image26 = isImage26Model(provider.model);
-  if (params.output_format === "gif" && !image26) throw new Error("GIF 输出仅支持 GPT Image 2.6 Flare 和 Sunburst");
+  if (params.output_format === "gif") {
+    if (provider.imageCapabilities?.gifVerified !== true) throw new Error("当前渠道未开通 GIF 动图输出");
+    if (!image26) throw new Error("GIF 输出仅支持 GPT Image 2.6 Flare 和 Sunburst");
+    validateGifCanvasBudget(params);
+  }
   if (image26 && provider.mode !== "generations" && provider.mode !== "edits") {
     throw new Error("GPT Image 2.6 需要使用 Images 生成或编辑接口");
   }

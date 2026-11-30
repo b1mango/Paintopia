@@ -15,7 +15,7 @@ afterEach(() => vi.restoreAllMocks());
 
 for (const kind of ["image", "text"] as const) {
   async function setup() {
-    const providers: ProviderConfigResponse[] = ["A", "B", "C"].map(name => ({ id: `${kind}-${name}`, kind, name, model: "original-model", baseUrl: "https://example.invalid", apiKey: "********", mode: kind === "image" ? "generations" : "chat_completions", enabled: true, maxConcurrency: 2, ...(kind === "image" ? { imageCapabilities: { sizeField: "image_size" as const, resolutionField: null, qualities: ["custom"], supportsStreaming: false } } : {}) }));
+    const providers: ProviderConfigResponse[] = ["A", "B", "C"].map(name => ({ id: `${kind}-${name}`, kind, name, model: "original-model", baseUrl: "https://example.invalid", apiKey: "********", mode: kind === "image" ? "generations" : "chat_completions", enabled: true, maxConcurrency: 2, ...(kind === "image" ? { imageCapabilities: { sizeField: "image_size" as const, resolutionField: null, qualities: ["custom"], supportsStreaming: false, gifVerified: false } } : {}) }));
     vi.spyOn(apiClient, "listProviders").mockResolvedValue(providers);
     render(<AppShell user={{ email: "admin@test.invalid", role: "admin", quota: 100 }} activeModule={kind === "image" ? "config-image" : "config-text"} />);
     await screen.findByRole("button", { name: "编辑接口 A" });
@@ -152,3 +152,32 @@ for (const kind of ["image", "text"] as const) {
     await waitFor(() => expect(screen.queryByRole("button", { name: "编辑接口 C" })).not.toBeInTheDocument());
   });
 }
+
+it("image: defaults gifVerified off and persists when admin checks it", async () => {
+  const providers: ProviderConfigResponse[] = [{
+    id: "image-gif",
+    kind: "image",
+    name: "Official 2.6",
+    model: "gpt-image-2.6-flare",
+    baseUrl: "https://official.example/v1",
+    apiKey: "********",
+    mode: "generations",
+    enabled: true,
+    maxConcurrency: 1
+  }];
+  vi.spyOn(apiClient, "listProviders").mockResolvedValue(providers);
+  const update = vi.spyOn(apiClient, "updateProvider").mockResolvedValue({
+    ...providers[0],
+    imageCapabilities: { gifVerified: true }
+  });
+  render(<AppShell user={{ email: "admin@test.invalid", role: "admin", quota: 100 }} activeModule="config-image" />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑接口 Official 2.6" }));
+  const checkbox = screen.getByLabelText("已实测支持 GIF 动图（官方 Images API 预览权限）");
+  expect(checkbox).not.toBeChecked();
+  fireEvent.click(checkbox);
+  expect(checkbox).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith("image-gif", expect.objectContaining({
+    imageCapabilities: expect.objectContaining({ gifVerified: true })
+  })));
+});
