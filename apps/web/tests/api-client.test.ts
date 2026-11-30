@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiClient } from "../src/lib/apiClient";
+import { ApiRequestError, apiClient, REQUEST_TIMEOUT_MS } from "../src/lib/apiClient";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("apiClient", () => {
@@ -473,5 +474,41 @@ describe("apiClient", () => {
     })).rejects.toThrow("参考图上传连接失败，请检查网络后重试");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(fetchImpl).not.toHaveBeenCalledWith("/api/assets", expect.anything());
+  });
+});
+
+describe("apiClient GET timeout", () => {
+  const hangingFetch = () => vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+  }));
+
+  it("fails a hanging GET with a timeout error instead of loading forever", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", hangingFetch());
+    const pending = apiClient.listUsers();
+    const settled = expect(pending).rejects.toMatchObject({ name: "ApiRequestError", status: 408, message: "请求超时，请检查网络后重试" });
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await settled;
+  });
+
+  it("keeps the caller's own abort as an AbortError", async () => {
+    vi.stubGlobal("fetch", hangingFetch());
+    const controller = new AbortController();
+    const pending = apiClient.getDailyCheckIn(controller.signal);
+    controller.abort();
+    const error = await pending.catch((reason: unknown) => reason);
+    expect(error).not.toBeInstanceOf(ApiRequestError);
+    expect((error as DOMException).name).toBe("AbortError");
+  });
+
+  it("does not put a time limit on writes", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn(async (_path: string, init?: RequestInit) => {
+      expect(init?.signal).toBeUndefined();
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal("fetch", fetchImpl);
+    await apiClient.unsyncAssetFromGallery("a").catch(() => undefined);
+    expect(fetchImpl).toHaveBeenCalled();
   });
 });

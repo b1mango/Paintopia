@@ -755,17 +755,39 @@ async function requestGenerationStream(
   return completed;
 }
 
+/** GET 请求的总时限（含读完响应体）。连接被大图占满或节点断流时，请求可能既不成功也不失败，页面会一直转圈。 */
+export const REQUEST_TIMEOUT_MS = 30_000;
+const TIMEOUT_MESSAGE = "请求超时，请检查网络后重试";
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = {
     ...(init.body ? JSON_HEADERS : {}),
     ...init.headers
   };
+  const method = (init.method ?? "GET").toUpperCase();
+  // 写操作（生成、上传等）可能本来就很慢，只给读请求设时限，避免误杀。
+  if (method !== "GET") return send<T>(path, { ...init, credentials: "include", headers });
 
-  const response = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers
-  });
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, REQUEST_TIMEOUT_MS);
+  const outer = init.signal;
+  const forward = () => controller.abort();
+  if (outer?.aborted) controller.abort();
+  else outer?.addEventListener("abort", forward, { once: true });
+  try {
+    return await send<T>(path, { ...init, credentials: "include", headers, signal: controller.signal });
+  } catch (error) {
+    if (timedOut && !outer?.aborted) throw new ApiRequestError(TIMEOUT_MESSAGE, 408);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    outer?.removeEventListener("abort", forward);
+  }
+}
+
+async function send<T>(path: string, init: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
 
   if (!response.ok) {
     let message = `请求失败: ${response.status}`;
