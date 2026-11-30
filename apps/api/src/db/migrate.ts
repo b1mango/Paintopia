@@ -235,10 +235,12 @@ export function migrate(database: Database.Database): void {
   ensureColumn(database, "assets", "size_bytes", "INTEGER");
   ensureColumn(database, "assets", "status", "TEXT NOT NULL DEFAULT 'ready'");
   ensureColumn(database, "assets", "expires_at", "INTEGER");
+  ensureColumn(database, "assets", "thumb_small_ready_at", "INTEGER");
   ensureColumn(database, "gallery_items", "object_key", "TEXT");
   ensureColumn(database, "gallery_items", "reviewed_by", "TEXT REFERENCES users(id) ON DELETE SET NULL");
   ensureColumn(database, "gallery_items", "reviewed_at", "INTEGER");
   ensureColumn(database, "gallery_items", "rejection_reason", "TEXT");
+  ensureColumn(database, "gallery_items", "thumb_ready_at", "INTEGER");
   const duplicateGallery = database.prepare("SELECT asset_id FROM gallery_items GROUP BY asset_id HAVING COUNT(*) > 1 LIMIT 1").get();
   if (duplicateGallery) throw new Error("Duplicate gallery submissions found; back up the database and review gallery_items before adding gallery_asset_idx. No records were deleted.");
 

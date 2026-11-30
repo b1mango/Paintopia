@@ -101,6 +101,7 @@ const statements = [
     job_id TEXT REFERENCES generation_jobs(id) ON DELETE SET NULL,
     original_path TEXT NOT NULL,
     thumb_path TEXT,
+    thumb_small_ready_at BIGINT,
     storage_backend TEXT NOT NULL DEFAULT 'local',
     mime_type TEXT NOT NULL DEFAULT 'image/png',
     size_bytes BIGINT,
@@ -121,6 +122,7 @@ const statements = [
     reviewed_by TEXT REFERENCES users(id) ON DELETE SET NULL,
     reviewed_at BIGINT,
     rejection_reason TEXT,
+    thumb_ready_at BIGINT,
     created_at BIGINT NOT NULL
   )`,
   `CREATE TABLE IF NOT EXISTS asset_cleanup_tasks (
@@ -208,6 +210,8 @@ const statements = [
   "CREATE UNIQUE INDEX IF NOT EXISTS gallery_asset_idx ON gallery_items(asset_id)",
   "CREATE INDEX IF NOT EXISTS gallery_status_created_idx ON gallery_items(status, created_at DESC)",
   "ALTER TABLE provider_configs ADD COLUMN IF NOT EXISTS config_json TEXT NOT NULL DEFAULT '{}'",
+  "ALTER TABLE assets ADD COLUMN IF NOT EXISTS thumb_small_ready_at BIGINT",
+  "ALTER TABLE gallery_items ADD COLUMN IF NOT EXISTS thumb_ready_at BIGINT",
   "CREATE INDEX IF NOT EXISTS providers_kind_order_idx ON provider_configs(kind, sort_order, created_at, id)"
 ];
 

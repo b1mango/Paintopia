@@ -3,7 +3,7 @@ import type { FastifyInstance, preHandlerAsyncHookHandler } from "fastify";
 import { z } from "zod";
 import type { AppDatabase, DatabaseValue } from "../db/database.js";
 import { listAllGalleryTags, listGalleryTags } from "../db/repository.js";
-import { galleryCopyMimeType } from "../services/assets.js";
+import { galleryCopyMimeType, galleryThumbnailKey } from "../services/assets.js";
 import { isFormatMismatch } from "../services/imageParams.js";
 import { createMediaEdgeUrl, mediaEdgeClientExpiry } from "../services/mediaEdge.js";
 
@@ -13,7 +13,7 @@ type MediaFeedRow = {
   params_json: string | null; thumb_path: string | null; size_bytes: number;
   gallery_id: string | null; gallery_status: string | null; expires_at: number | string | null;
   asset_id: string; title: string; status: string; rejection_reason: string | null;
-  reviewed_at: number | string | null;
+  reviewed_at: number | string | null; thumb_ready_at: number | string | null;
 };
 
 export function registerMediaFeed(app: FastifyInstance, db: AppDatabase, guard: preHandlerAsyncHookHandler) {
@@ -73,7 +73,7 @@ export function registerMediaFeed(app: FastifyInstance, db: AppDatabase, guard: 
     const joins = kind === "assets" ? "LEFT JOIN gallery_items g ON g.asset_id = m.id" : "LEFT JOIN assets a ON a.id = m.asset_id";
     const fields = kind === "assets"
       ? "m.mime_type,m.size_bytes,m.params_json,m.expires_at,m.thumb_path,g.id AS gallery_id,g.status AS gallery_status"
-      : "m.asset_id,m.title,m.status,m.rejection_reason,m.reviewed_at,m.object_key,a.mime_type,a.params_json";
+      : "m.asset_id,m.title,m.status,m.rejection_reason,m.reviewed_at,m.object_key,m.thumb_ready_at,a.mime_type,a.params_json";
     const rows = await db.query<MediaFeedRow>(`SELECT m.id,m.user_id,m.prompt,m.created_at,u.email,${fields}
       FROM ${table} m JOIN users u ON u.id = m.user_id ${joins}
       WHERE ${conditions.join(" AND ")} ORDER BY m.created_at DESC,m.id DESC LIMIT ?`, values);
@@ -89,12 +89,17 @@ export function registerMediaFeed(app: FastifyInstance, db: AppDatabase, guard: 
       const mimeType = row.mime_type ?? galleryCopyMimeType(row.object_key ?? null) ?? undefined;
       const actualFrameCount = typeof params.actualFrameCount === "number" ? params.actualFrameCount : undefined;
       const formatMismatch = isFormatMismatch(params.formatMismatch) ? params.formatMismatch : undefined;
+      const thumbnailKey = kind === "assets"
+        ? row.thumb_path
+        : row.thumb_ready_at && row.status !== "rejected"
+          ? galleryThumbnailKey(row.id, false)
+          : null;
       const common = {
         id: row.id, prompt: row.prompt, createdAt: new Date(Number(row.created_at)).toISOString(),
         width: Number(params.actualWidth) || null, height: Number(params.actualHeight) || null,
         ...(mimeType ? { mimeType } : {}),
         thumbnailUrl: `/api/${kind}/${row.id}/thumbnail`,
-        thumbnailEdgeUrl: row.thumb_path ? createMediaEdgeUrl(row.thumb_path, "image/webp", now) : null,
+        thumbnailEdgeUrl: thumbnailKey ? createMediaEdgeUrl(thumbnailKey, "image/webp", now) : null,
         thumbnailEdgeExpiresAt: mediaEdgeClientExpiry(now),
         displayUrl: `/api/${kind}/${row.id}/display`,
         imageUrl: `/api/${kind}/${row.id}/${kind === "assets" ? "original" : "image"}`

@@ -13,7 +13,26 @@ export function registerThumbnailsRoutes(app: FastifyInstance, ctx: ServerContex
     const { after } = z.object({ after: z.string().max(80).default("") }).parse(request.body ?? {});
     const rows = await appDb.query<{ id: string }>("SELECT id FROM assets WHERE status='ready' AND id > ? ORDER BY id LIMIT 5", [after]);
     const results = [];
-    for (const row of rows) { try { const asset = await repo.findAsset(appDb, row.id); if (asset) { const key = asset.thumbPath; if (!key || !await assetStorage.head(key)) await storeAssetThumbnail(appDb, assetStorage, asset); else { const small = `thumbnails/${asset.id}-320.webp`; if (!await assetStorage.head(small)) await assetStorage.put(small, await createImageThumbnail(await assetStorage.read(key), 320), "image/webp"); } } results.push({ id: row.id, ok: true }); } catch { results.push({ id: row.id, ok: false }); } }
+    for (const row of rows) {
+      try {
+        const asset = await repo.findAsset(appDb, row.id);
+        if (asset) {
+          const key = asset.thumbPath;
+          if (!key || !await assetStorage.head(key)) {
+            await storeAssetThumbnail(appDb, assetStorage, asset);
+          } else if (!asset.thumbSmallReadyAt) {
+            const small = `thumbnails/${asset.id}-320.webp`;
+            if (!await assetStorage.head(small)) {
+              await assetStorage.put(small, await createImageThumbnail(await assetStorage.read(key), 320), "image/webp");
+            }
+            await repo.markAssetSmallThumbnailReady(appDb, asset.id);
+          }
+        }
+        results.push({ id: row.id, ok: true });
+      } catch {
+        results.push({ id: row.id, ok: false });
+      }
+    }
     return { results, next: rows.length === 5 ? rows.at(-1)!.id : null };
   });
 }

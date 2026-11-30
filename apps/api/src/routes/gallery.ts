@@ -10,8 +10,8 @@ import { personalAssetExpiry, personalAssetKey } from "../services/assetRetentio
 import { galleryTargets, queueTargets, runCleanupTasks } from "../services/assetCleanup.js";
 import { HttpRequestError } from "../services/requestError.js";
 import { approvedGalleryKey, copyAssetObject, galleryCopyMimeType, galleryDisplayKey, galleryThumbnailKey, pendingGalleryKey, readStoredAsset, serializeGalleryItem } from "../services/assets.js";
-import { ensureGalleryCopy } from "../services/galleryCopies.js";
-import { createGalleryCopy, createImageDisplay, createImageThumbnail } from "../services/imageThumbnail.js";
+import { ensureGalleryCopy, ensureGalleryThumbnails, writeGalleryThumbnails } from "../services/galleryCopies.js";
+import { createGalleryCopy, createImageDisplay } from "../services/imageThumbnail.js";
 import { assetDownloadFileName, sendStorageObject } from "./assetDelivery.js";
 import { allowUserAction, AuthedRequest } from "./authHelpers.js";
 import { validateGalleryTagIds } from "./galleryValidation.js";
@@ -50,7 +50,15 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     const title = asset.prompt.trim().slice(0, 25) || "Untitled";
     const galleryItemId = nanoid();
     const pendingKey = pendingGalleryKey(asset.userId, galleryItemId, asset.mimeType);
-    await assetStorage.put(pendingKey, await createGalleryCopy(await readStoredAsset(appDb, assetStorage, asset), asset.mimeType), asset.mimeType);
+    const galleryCopy = await createGalleryCopy(await readStoredAsset(appDb, assetStorage, asset), asset.mimeType);
+    await assetStorage.put(pendingKey, galleryCopy, asset.mimeType);
+    let thumbReadyAt: Date | null = null;
+    try {
+      await writeGalleryThumbnails(assetStorage, galleryItemId, galleryCopy);
+      thumbReadyAt = new Date();
+    } catch (error) {
+      console.warn("Paintopia gallery thumbnail pre-generation failed", error instanceof Error ? error.message : error);
+    }
     const galleryItem: repo.GalleryItemRecord = {
       id: galleryItemId,
       assetId: asset.id,
@@ -62,6 +70,7 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       reviewedBy: null,
       reviewedAt: null,
       rejectionReason: null,
+      thumbReadyAt,
       createdAt: now
     };
     const inserted = await appDb.transaction(async tx => {
@@ -69,7 +78,12 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
       return current && current.originalPath === asset.originalPath && await repo.insertGallery(tx, galleryItem);
     });
     if (!inserted) {
-      await assetStorage.delete(pendingKey);
+      await Promise.allSettled([
+        assetStorage.delete(pendingKey),
+        ...(thumbReadyAt
+          ? [assetStorage.delete(galleryThumbnailKey(galleryItemId, false)), assetStorage.delete(galleryThumbnailKey(galleryItemId, true))]
+          : [])
+      ]);
       const concurrentItem = await repo.findGalleryByAsset(appDb, asset.id);
       if (!concurrentItem) return reply.code(409).send({ error: "画廊状态已变化，请重试" });
       return serializeGalleryItem(appDb, concurrentItem);
@@ -134,9 +148,8 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     const small = (request.query as { size?: string }).size === "320";
     try {
       const key = galleryThumbnailKey(item.id, small);
-      if (!await assetStorage.head(key)) {
-        const thumbnail = await createImageThumbnail(await assetStorage.read(source), small ? 320 : 640);
-        await assetStorage.put(key, thumbnail, "image/webp");
+      if (!item.thumbReadyAt) {
+        await ensureGalleryThumbnails(appDb, assetStorage, item.id, source);
       }
       return await sendStorageObject(reply, assetStorage, key, "image/webp", "private, max-age=300");
     } catch {
@@ -269,8 +282,11 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
             expiresAt: null
           });
         }
-        const reviewedSource = current.objectKey;
-        if (reviewedSource) await queueTargets(tx, [{ backend: assetStorage.backend, key: reviewedSource, assetId: asset.id, galleryId: item.id, reason: "review-pending" }]);
+        if (body.decision === "reject") {
+          await queueTargets(tx, galleryTargets(assetStorage.backend, current, "review-pending"));
+        } else if (current.objectKey) {
+          await queueTargets(tx, [{ backend: assetStorage.backend, key: current.objectKey, assetId: asset.id, galleryId: item.id, reason: "review-pending" }]);
+        }
         await repo.writeAuditLog(tx, {
           actorUserId: admin.id,
           action: `gallery.${body.decision}`,
@@ -296,6 +312,13 @@ export function registerGalleryRoutes(app: FastifyInstance, ctx: ServerContext) 
     // Do not delete/rebuild thumbnails while moving an original into permanent gallery storage.
     const reviewed = await repo.findGallery(appDb, item.id);
     if (!reviewed) return reply.code(409).send({ error: "作品已被撤回，请刷新列表" });
+    if (reviewed.status === "approved" && !reviewed.thumbReadyAt && reviewed.objectKey) {
+      try {
+        reviewed.thumbReadyAt = await ensureGalleryThumbnails(appDb, assetStorage, reviewed.id, reviewed.objectKey);
+      } catch (error) {
+        console.warn("Paintopia gallery thumbnail pre-generation failed", error instanceof Error ? error.message : error);
+      }
+    }
     return serializeGalleryItem(appDb, reviewed);
   });
 

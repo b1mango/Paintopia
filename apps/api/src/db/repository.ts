@@ -87,6 +87,7 @@ export type AssetRecord = {
   jobId: string | null;
   originalPath: string;
   thumbPath: string | null;
+  thumbSmallReadyAt?: Date | null;
   storageBackend: "local" | "r2";
   mimeType: string;
   sizeBytes: number | null;
@@ -108,6 +109,7 @@ export type GalleryItemRecord = {
   reviewedBy: string | null;
   reviewedAt: Date | null;
   rejectionReason: string | null;
+  thumbReadyAt?: Date | null;
   createdAt: Date;
 };
 
@@ -143,14 +145,16 @@ const inviteColumns = `
 `;
 const assetColumns = `
   id, user_id AS "userId", job_id AS "jobId", original_path AS "originalPath",
-  thumb_path AS "thumbPath", storage_backend AS "storageBackend", mime_type AS "mimeType",
+  thumb_path AS "thumbPath", thumb_small_ready_at AS "thumbSmallReadyAt",
+  storage_backend AS "storageBackend", mime_type AS "mimeType",
   size_bytes AS "sizeBytes", status, expires_at AS "expiresAt", prompt,
   params_json AS "paramsJson", created_at AS "createdAt"
 `;
 const galleryColumns = `
   id, asset_id AS "assetId", user_id AS "userId", title, prompt, status,
   object_key AS "objectKey", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
-  rejection_reason AS "rejectionReason", created_at AS "createdAt"
+  rejection_reason AS "rejectionReason", thumb_ready_at AS "thumbReadyAt",
+  created_at AS "createdAt"
 `;
 
 export async function getPreference(db: DatabaseExecutor, userId: string): Promise<PreferenceRecord | undefined> {
@@ -609,9 +613,9 @@ export async function listGenerationJobAssets(
 export async function insertAsset(db: DatabaseExecutor, asset: AssetRecord): Promise<void> {
   await db.execute(`
     INSERT INTO assets (
-      id, user_id, job_id, original_path, thumb_path, storage_backend, mime_type,
+      id, user_id, job_id, original_path, thumb_path, thumb_small_ready_at, storage_backend, mime_type,
       size_bytes, status, expires_at, prompt, params_json, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, assetValues(asset));
 }
 
@@ -635,9 +639,18 @@ export async function completeAssetUpload(
 export async function updateAssetThumbnail(
   db: DatabaseExecutor,
   id: string,
-  thumbPath: string
+  thumbPath: string,
+  thumbSmallReadyAt: Date | null = new Date()
 ): Promise<void> {
-  await db.execute("UPDATE assets SET thumb_path = ? WHERE id = ?", [thumbPath, id]);
+  await db.execute("UPDATE assets SET thumb_path = ?, thumb_small_ready_at = ? WHERE id = ?", [thumbPath, thumbSmallReadyAt, id]);
+}
+
+export async function markAssetSmallThumbnailReady(
+  db: DatabaseExecutor,
+  id: string,
+  readyAt = new Date()
+): Promise<void> {
+  await db.execute("UPDATE assets SET thumb_small_ready_at = COALESCE(thumb_small_ready_at, ?) WHERE id = ?", [readyAt, id]);
 }
 
 export async function deleteAsset(db: DatabaseExecutor, id: string, userId: string): Promise<number> {
@@ -698,17 +711,36 @@ export async function listGalleryCopyCandidates(db: DatabaseExecutor, afterId: s
   return rows.map(normalizeGallery);
 }
 
+export async function listUnreadyGalleryThumbnails(db: DatabaseExecutor, afterId: string, limit: number): Promise<GalleryItemRecord[]> {
+  const rows = await db.query<any>(`SELECT ${galleryColumns} FROM gallery_items
+    WHERE id > ? AND status IN ('approved', 'pending') AND thumb_ready_at IS NULL
+    ORDER BY id LIMIT ?`, [afterId, limit]);
+  return rows.map(normalizeGallery);
+}
+
 export async function insertGallery(db: DatabaseExecutor, item: GalleryItemRecord): Promise<number> {
   return db.execute(`
     INSERT INTO gallery_items (
       id, asset_id, user_id, title, prompt, status, object_key,
-      reviewed_by, reviewed_at, rejection_reason, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      reviewed_by, reviewed_at, rejection_reason, thumb_ready_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(asset_id) DO NOTHING
   `, [
     item.id, item.assetId, item.userId, item.title, item.prompt, item.status,
-    item.objectKey, item.reviewedBy, item.reviewedAt, item.rejectionReason, item.createdAt
+    item.objectKey, item.reviewedBy, item.reviewedAt, item.rejectionReason,
+    item.thumbReadyAt ?? null, item.createdAt
   ]);
+}
+
+export async function markGalleryThumbnailsReady(
+  db: DatabaseExecutor,
+  id: string,
+  readyAt = new Date()
+): Promise<number> {
+  return db.execute(
+    "UPDATE gallery_items SET thumb_ready_at = COALESCE(thumb_ready_at, ?) WHERE id = ? AND status IN ('approved', 'pending')",
+    [readyAt, id]
+  );
 }
 
 export async function reviewGallery(
@@ -723,11 +755,12 @@ export async function reviewGallery(
 ): Promise<number> {
   return db.execute(`
     UPDATE gallery_items SET status = ?, object_key = ?, reviewed_by = ?,
-      reviewed_at = ?, rejection_reason = ?
+      reviewed_at = ?, rejection_reason = ?,
+      thumb_ready_at = CASE WHEN ? = 'rejected' THEN NULL ELSE thumb_ready_at END
     WHERE id = ? AND status = 'pending'
   `, [
     input.status, input.objectKey, input.reviewedBy, new Date(),
-    input.rejectionReason, id
+    input.rejectionReason, input.status, id
   ]);
 }
 
@@ -789,7 +822,7 @@ export async function replaceGalleryTags(db: DatabaseExecutor, itemId: string, t
 
 export async function expireGallery(db: DatabaseExecutor, id: string): Promise<void> {
   await db.execute(`
-    UPDATE gallery_items SET status = 'rejected', object_key = NULL,
+    UPDATE gallery_items SET status = 'rejected', object_key = NULL, thumb_ready_at = NULL,
       reviewed_at = ?, rejection_reason = '审核超时自动清理'
     WHERE id = ? AND status = 'pending'
   `, [new Date(), id]);
@@ -1059,6 +1092,7 @@ function providerValues(provider: ProviderRecord): DatabaseValue[] {
 function assetValues(asset: AssetRecord): DatabaseValue[] {
   return [
     asset.id, asset.userId, asset.jobId, asset.originalPath, asset.thumbPath,
+    asset.thumbSmallReadyAt ?? null,
     asset.storageBackend, asset.mimeType, asset.sizeBytes, asset.status,
     asset.expiresAt, asset.prompt, asset.paramsJson, asset.createdAt
   ];
@@ -1098,6 +1132,7 @@ function normalizeInvite(row: any): InviteRecord {
 function normalizeAsset(row: any): AssetRecord {
   return {
     ...row,
+    thumbSmallReadyAt: nullableDate(row.thumbSmallReadyAt),
     sizeBytes: row.sizeBytes === null || row.sizeBytes === undefined ? null : Number(row.sizeBytes),
     expiresAt: nullableDate(row.expiresAt),
     createdAt: toDate(row.createdAt)
@@ -1108,6 +1143,7 @@ function normalizeGallery(row: any): GalleryItemRecord {
   return {
     ...row,
     reviewedAt: nullableDate(row.reviewedAt),
+    thumbReadyAt: nullableDate(row.thumbReadyAt),
     createdAt: toDate(row.createdAt)
   };
 }

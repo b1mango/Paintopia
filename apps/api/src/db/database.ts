@@ -11,7 +11,7 @@ import { initializePromptSourceTables } from "../services/promptSourceCache.js";
 import { recordDbDuration } from "../server/timing.js";
 
 // Increment whenever migrations or startup seeds change.
-export const SCHEMA_VERSION = "2026-11-28.1";
+export const SCHEMA_VERSION = "2026-11-30.1";
 
 type SqliteDeps = {
   Database: typeof Database;
