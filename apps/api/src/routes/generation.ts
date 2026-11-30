@@ -47,7 +47,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
     const resolutionSelection = await filterImageProvidersByResolution(providerSelection.providers, requestedResolution);
     providerSelection.skipped.push(...resolutionSelection.skipped);
     const gifSelection = filterGifProviders(resolutionSelection.providers, body.params);
-    if (!gifSelection.ok) {
+    if ("error" in gifSelection) {
       return { statusCode: 400, payload: { error: gifSelection.error } };
     }
     providerSelection.skipped.push(...gifSelection.skipped);
@@ -341,7 +341,7 @@ export function registerGenerationRoutes(app: FastifyInstance, ctx: ServerContex
       const resolutionSelection = await filterImageProvidersByResolution(providerSelection.providers, requestedResolution);
       providerSelection.skipped.push(...resolutionSelection.skipped);
       const gifSelection = filterGifProviders(resolutionSelection.providers, editInput.params);
-      if (!gifSelection.ok) {
+      if ("error" in gifSelection) {
         return reply.code(400).send({ error: gifSelection.error });
       }
       providerSelection.skipped.push(...gifSelection.skipped);

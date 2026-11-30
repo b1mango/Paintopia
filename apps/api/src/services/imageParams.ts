@@ -50,7 +50,7 @@ export function validateGifCanvasBudget(params: Record<string, unknown>) {
   const size = typeof params.size === "string" && params.size.trim() ? params.size.trim() : "auto";
   const frameCount = typeof params.frame_count === "number" ? params.frame_count : GIF_DEFAULT_FRAME_COUNT;
   const budget = checkGifCanvasBudget(size, frameCount, image26Gif);
-  if (!budget.ok) throw new Error(budget.message);
+  if ("message" in budget) throw new Error(budget.message);
 }
 
 const image26OutputSchema = z.object({
