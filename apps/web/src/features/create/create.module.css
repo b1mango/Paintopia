@@ -115,6 +115,7 @@
 @keyframes stamp { 0% { transform: scale(1.8) rotate(-14deg); opacity: 0; } 70% { transform: scale(.94) rotate(-4deg); opacity: 1; } 100% { transform: scale(1) rotate(-4deg); } }
 .captionText { min-width: 0; }
 .meta { margin: 0; padding-top: 8px; font-family: var(--mono); font-size: 11px; letter-spacing: .04em; color: var(--ink-3); }
+.formatWarning { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--danger-ink); }
 .acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px; }
 .tbtn {
   display: inline-flex;

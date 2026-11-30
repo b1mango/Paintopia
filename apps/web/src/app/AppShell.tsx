@@ -9,7 +9,7 @@ import { useDailyCheckIn } from "../features/account/useDailyCheckIn";
 import { TopNavigation } from "../components/TopNavigation";
 import { CreateView } from "../features/create/CreateView";
 import { PROVIDER_CHANGE_EVENT } from "./providerShared";
-import { DEFAULT_IMAGE_RESOLUTION, IMAGE_RESOLUTION_OPTIONS, fallbackImageCapabilities, capabilityKey, defaultQuotaPricingRules, matchHistorySource, getEstimatedQuotaCost, MAX_REFERENCE_IMAGES, DEFAULT_IMAGE_OUTPUT_OPTIONS, imageOutputError, imageOutputParams, outputOptionsFromParams, supportsTransparentBackground, type ImageOutputOptions } from "./creationShared";
+import { DEFAULT_IMAGE_RESOLUTION, IMAGE_RESOLUTION_OPTIONS, fallbackImageCapabilities, capabilityKey, defaultQuotaPricingRules, matchHistorySource, getEstimatedQuotaCost, MAX_REFERENCE_IMAGES, DEFAULT_IMAGE_OUTPUT_OPTIONS, effectivePixelSize, gifBudgetForSize, gifLimits, imageOutputError, imageOutputParams, outputOptionsFromParams, supportsTransparentBackground, type ImageOutputOptions } from "./creationShared";
 import { formatDuration } from "./formatters";
 import { clearPendingGeneration, createClientRequestId, loadPendingGeneration, PENDING_GENERATION_MAX_AGE_MS, savePendingGeneration, type PendingGeneration } from "../features/create/pendingGeneration";
 import { lazyPage, whenIdle } from "../lib/lazyPage";
@@ -224,7 +224,10 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     setPreviewImageUrl(null);
     setAssetIndex(0);
     if (typeof result.remainingQuota === "number") setRemainingQuota(result.remainingQuota);
-    const warnings = Array.from(new Set(result.assets.map((item) => item.params?.resolutionWarning).filter((value): value is string => typeof value === "string")));
+    const warnings = Array.from(new Set([
+      ...(typeof result.warning === "string" && result.warning ? [result.warning] : []),
+      ...result.assets.map((item) => item.params?.resolutionWarning).filter((value): value is string => typeof value === "string")
+    ]));
     const completionStatus = result.assets.length < requestedCount ? "已保留 " + result.assets.length + "/" + requestedCount + " 张图片，仅按成功张数结算，用时 " + formatDuration(elapsed) : result.assets.length > 1 ? `生成完成，共 ${result.assets.length} 张，用时 ${formatDuration(elapsed)}` : `生成完成，用时 ${formatDuration(elapsed)}`;
     setStatus(warnings.length ? `${completionStatus}。${warnings.join("；")}` : completionStatus);
     setRefreshKey((value) => value + 1);
@@ -247,11 +250,11 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       const selected = imageCapabilities.find((item) => capabilityKey(item) === imageModel);
       if (!selected) throw new Error("请选择可用接口与模型");
       if (selected.imageCapabilities?.qualities?.length && !selected.imageCapabilities.qualities.includes(imageQuality)) throw new Error("当前质量不在该渠道的允许选项中，请重新选择");
-      const outputError = imageOutputError(selected.imageCapabilities, outputOptions);
+      const size = !imageWidth && !imageHeight ? "auto" : validateImageSize(String(Math.round(Number(imageWidth) / 16) * 16) + "x" + String(Math.round(Number(imageHeight) / 16) * 16));
+      const outputError = imageOutputError(selected.imageCapabilities, outputOptions, size);
       if (outputError) throw new Error(outputError);
       const transparent = transparentBackground && supportsTransparentBackground(selected.imageCapabilities, outputOptions);
       const providerId = selected.providerId;
-      const size = !imageWidth && !imageHeight ? "auto" : validateImageSize(String(Math.round(Number(imageWidth) / 16) * 16) + "x" + String(Math.round(Number(imageHeight) / 16) * 16));
       const params = { model: selected.model, resolution: size === "auto" ? "auto" : inferImageResolution(size), aspectRatio, size, quality: imageQuality, background: transparent ? "transparent" : "auto", n: imageCount, ...imageOutputParams(selected.imageCapabilities, outputOptions), clientRequestId };
       savePendingGeneration(pendingKey, { clientRequestId, startedAt, prompt, imageModel, imageResolution, imageQuality, imageCount, imageWidth, imageHeight, aspectRatio, transparentBackground, outputOptions });
       const result = mode === "edit"
@@ -307,7 +310,6 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
           networkFailures = 0;
           if (state.status === "succeeded") {
             finishGeneration(state, pending.startedAt, pending.imageCount);
-            if (state.warning) setStatus((current) => `${current}。${state.warning}`);
             return;
           }
           if (state.status === "failed") throw new Error(state.error || "生成失败");
@@ -340,6 +342,26 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     setDuration(null); setStatus("等待生成");
   }
 
+  const activeCapability = imageCapabilities.find((item) => capabilityKey(item) === imageModel);
+  const isGifMode = Boolean(gifLimits(activeCapability?.imageCapabilities, outputOptions));
+  function changeOutputOptions(next: ImageOutputOptions) {
+    let adjusted = next;
+    // 切入 GIF 模式时，默认落到 1K 档并确保初始帧数不越过该比例的画布上限。
+    if (next.format === "gif" && outputOptions.format !== "gif" && activeCapability?.imageCapabilities?.gif) {
+      let targetSize = effectivePixelSize(imageWidth, imageHeight);
+      if (imageResolution !== "1K" && imageResolution !== "auto") {
+        applySizePreset("1K", aspectRatio);
+        targetSize = resolveImageSize("1K", aspectRatio);
+      }
+      const budget = gifBudgetForSize(activeCapability.imageCapabilities, next, targetSize);
+      const currentFrames = Number(next.frameCount);
+      if (budget && budget.maxFrames >= activeCapability.imageCapabilities.gif.minFrames && Number.isFinite(currentFrames) && currentFrames > budget.maxFrames) {
+        adjusted = { ...next, frameCount: String(budget.maxFrames) };
+      }
+    }
+    setOutputOptions(adjusted);
+  }
+
   const estimatedQuotaCost = getEstimatedQuotaCost(quotaPricingRules, imageWidth && imageHeight && Number(imageWidth) > 0 && Number(imageHeight) > 0 ? inferImageResolution(String(Math.max(16, Math.round(Number(imageWidth) / 16) * 16)) + "x" + String(Math.max(16, Math.round(Number(imageHeight) / 16) * 16))) : "auto", imageQuality, imageCount);
   const isCreate = activeModule === "create";
 
@@ -368,9 +390,9 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
             imageQuality={imageQuality} setImageQuality={setImageQuality}
             imageCount={imageCount} setImageCount={setImageCount}
             imageWidth={imageWidth} setImageWidth={changeWidth} imageHeight={imageHeight} setImageHeight={changeHeight}
-            aspectRatio={aspectRatio} setAspectRatio={(ratio) => applySizePreset(imageResolution === "auto" && ratio !== "auto" ? DEFAULT_IMAGE_RESOLUTION : imageResolution, ratio)}
+            aspectRatio={aspectRatio} setAspectRatio={(ratio) => applySizePreset(imageResolution === "auto" && ratio !== "auto" ? (isGifMode ? "1K" : DEFAULT_IMAGE_RESOLUTION) : imageResolution, ratio)}
             transparentBackground={transparentBackground} setTransparentBackground={setTransparentBackground}
-            outputOptions={outputOptions} setOutputOptions={setOutputOptions}
+            outputOptions={outputOptions} setOutputOptions={changeOutputOptions}
             swapDimensions={swapDimensions} commitDimensions={commitDimensions} estimatedQuotaCost={estimatedQuotaCost}
             isGenerating={isGenerating} status={status} previewImageUrl={previewImageUrl} duration={duration}
             assets={assets} assetIndex={assetIndex} setAssetIndex={setAssetIndex} startGeneration={startGeneration}

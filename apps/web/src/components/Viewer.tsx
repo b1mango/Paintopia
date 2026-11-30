@@ -12,6 +12,7 @@ export interface ViewerItem {
   author?: string;
   date?: string;
   meta?: { label: string; value: string }[];
+  notice?: string;
   tags?: string[];
   downloadUrl?: string;
 }
@@ -137,6 +138,7 @@ export function Viewer({ title, imageAlt, items, index, origin, onIndexChange, o
         </div> : null}
         <h2 className="sr-only">{title}</h2>
         <p className={styles.poem}>{item.prompt || "（未留题跋）"}</p>
+        {item.notice ? <p className={styles.notice} role="status">{item.notice}</p> : null}
         {item.meta?.length ? <>
           <span className={styles.line} aria-hidden="true" />
           <dl className={styles.meta}>{item.meta.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>

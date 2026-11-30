@@ -526,6 +526,7 @@ export type UserStats = {
 export type GeneratedAsset = {
   width?:number|null; height?:number|null;
   sizeBytes?: number | null;
+  mimeType?: string;
   id: string;
   imageUrl: string;
   /** 观画用高清预览（WebP，长边 ≤ 2560）；下载仍走原图。 */
@@ -549,6 +550,8 @@ export type GeneratedAsset = {
 export type GalleryItem = {
   tags: GalleryTag[];
   width?:number|null; height?:number|null;
+  mimeType?: string;
+  params?: Record<string, unknown>;
   id: string;
   assetId: string;
   userId: string;
@@ -595,6 +598,7 @@ export type GenerationResponse = {
   quotaCost?: number;
   remainingQuota?: number;
   recovered?: boolean;
+  warning?: string;
   provider?: {
     id: string;
     name: string;

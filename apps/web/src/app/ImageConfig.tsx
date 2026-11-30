@@ -347,6 +347,9 @@ export function ImageConfig({ savedProviders, providerLoadError }: ProviderConfi
           <label className={styles.field}>允许的质量值<input name="qualities" defaultValue={active.imageCapabilities?.qualities?.join(", ") ?? ""} placeholder="auto, high, medium, low；留空按默认值" /></label>
           <input type="hidden" name="supportsStreamingConfigured" value="true" />
           <label className={styles.inlineSetting}><input type="checkbox" name="supportsStreaming" defaultChecked={active.imageCapabilities?.supportsStreaming === true} />尝试流式过程预览</label>
+          <input type="hidden" name="gifVerifiedConfigured" value="true" />
+          <label className={styles.inlineSetting}><input type="checkbox" name="gifVerified" defaultChecked={active.imageCapabilities?.gifVerified === true} />已实测支持 GIF 动图（官方 Images API 预览权限）</label>
+          <p className={styles.sizeNote}>仅勾选已确认返回多帧 GIF 的 GPT Image 2.6 渠道；网页通道或未开通预览权限的渠道请保持关闭。</p>
         </details>
 
         <div className={providerStyles.formActions}>

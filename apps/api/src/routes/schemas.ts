@@ -19,7 +19,8 @@ const imageCapabilitySchema = z.object({
   qualities: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
   sizeField: z.enum(["size", "image_size"]).nullable().optional(),
   resolutionField: z.enum(["resolution", "image_size"]).nullable().optional(),
-  supportsStreaming: z.boolean().optional()
+  supportsStreaming: z.boolean().optional(),
+  gifVerified: z.boolean().optional()
 }).refine(value => !(value.sizeField && value.sizeField === value.resolutionField), "尺寸字段和分辨率字段不可相同");
 
 export const providerSchema = z.object({

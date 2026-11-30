@@ -59,3 +59,53 @@ export function calculateImageQuotaCost(rules: readonly ImageQuotaRule[], resolu
  const fallback = ({ "1k": 1, "2k": 2, "4k": 4 }[scale!] ?? 1) * ({ low: 1, medium: 2, high: 3 }[level!] ?? 3);
  return Math.max(0, rules.find(rule => rule.key === key)?.amount ?? fallback) * Math.min(8, Math.max(1, Number.isFinite(count) ? Math.floor(count) : 1));
 }
+
+// GPT Image 2.6 GIF 把全部帧排进同一张合成画布，单帧宽高与帧数共享总像素预算。
+export const GIF_MAX_CANVAS_PIXELS = 8_294_400;
+export const GIF_MAX_FRAME_EDGE = 3840;
+export const GIF_MIN_FRAMES = 2;
+export const GIF_MAX_FRAMES = 16;
+export const GIF_DEFAULT_FRAME_COUNT = 9;
+
+export type GifCanvasBudgetResult =
+ | { ok: true; maxFrames: number }
+ | { ok: false; maxFrames: number; reason: "edge" | "canvas"; message: string };
+
+export function checkGifCanvasBudget(
+ size: string,
+ frameCount: number,
+ limits: { minFrames: number; maxFrames: number } = { minFrames: GIF_MIN_FRAMES, maxFrames: GIF_MAX_FRAMES }
+): GifCanvasBudgetResult {
+ if (size.trim().toLowerCase() === "auto") return { ok: true, maxFrames: limits.maxFrames };
+ const d = parsePixelSize(size);
+ if (!d) return { ok: false, maxFrames: 0, reason: "canvas", message: "无效 GIF 尺寸" };
+ if (Math.max(d.width, d.height) > GIF_MAX_FRAME_EDGE) {
+  return {
+   ok: false,
+   maxFrames: 0,
+   reason: "edge",
+   message: `GIF 单帧长边不能超过 ${GIF_MAX_FRAME_EDGE}px（当前 ${d.width}×${d.height}），建议改用 1K 档位或自动尺寸`
+  };
+ }
+ const allowedMaxFrames = Math.min(limits.maxFrames, Math.floor(GIF_MAX_CANVAS_PIXELS / (d.width * d.height)));
+ if (allowedMaxFrames < limits.minFrames) {
+  const suggested = resolveImageSize("1K", inferImageAspectRatio(`${d.width}x${d.height}`));
+  const suggestedDim = parsePixelSize(suggested)!;
+  const suggestedMax = Math.min(limits.maxFrames, Math.floor(GIF_MAX_CANVAS_PIXELS / (suggestedDim.width * suggestedDim.height)));
+  return {
+   ok: false,
+   maxFrames: 0,
+   reason: "canvas",
+   message: `当前尺寸 ${d.width}×${d.height} 超出 GIF 合成画布上限，无法容纳 ${limits.minFrames} 帧，建议改用 1K（${suggested}，最多 ${suggestedMax} 帧）或自动尺寸`
+  };
+ }
+ if (frameCount > allowedMaxFrames) {
+  return {
+   ok: false,
+   maxFrames: allowedMaxFrames,
+   reason: "canvas",
+   message: `当前尺寸 ${d.width}×${d.height} 最多支持 ${allowedMaxFrames} 帧（已选 ${frameCount} 帧），请减少帧数或改用更小尺寸`
+  };
+ }
+ return { ok: true, maxFrames: allowedMaxFrames };
+}

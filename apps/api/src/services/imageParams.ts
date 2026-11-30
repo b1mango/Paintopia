@@ -1,12 +1,30 @@
-import { inferImageResolution, normalizeImageResolution, validateImageSize, type ImageProviderCapabilities } from "@paintopia/shared";
+import { checkGifCanvasBudget, GIF_DEFAULT_FRAME_COUNT, GIF_MAX_FRAMES, GIF_MIN_FRAMES, inferImageResolution, normalizeImageResolution, validateImageSize, type ImageProviderCapabilities } from "@paintopia/shared";
 import { z } from "zod";
 import type { ImageResolution } from "./imageCapabilities.js";
 
 const image26Models = new Set(["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]);
 const image26Qualities = ["auto", "low", "medium", "high", "xhigh", "max"];
+const image26StaticOutputFormats = ["png", "jpeg", "webp"] as const;
 const image26OutputFormats = ["png", "jpeg", "webp", "gif"] as const;
 const image26Complexities = ["low", "medium", "high"] as const;
-const image26Gif = { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 };
+const image26Gif = { minFrames: GIF_MIN_FRAMES, maxFrames: GIF_MAX_FRAMES, minFrameDurationMs: 20 };
+
+export const GIF_FORMAT_MISMATCH_WARNING = "渠道未返回动图，已按静态图保存";
+
+export type ImageFormatMismatch = {
+  requested: "gif";
+  actual: string;
+  frames: number;
+};
+
+export function isFormatMismatch(value: unknown): value is ImageFormatMismatch {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.requested === "gif"
+    && typeof candidate.actual === "string"
+    && typeof candidate.frames === "number"
+    && Number.isInteger(candidate.frames);
+}
 
 export function isImage26Model(model: string) {
   return image26Models.has(model);
@@ -14,15 +32,25 @@ export function isImage26Model(model: string) {
 
 export function modelImageCapabilities(model: string, configured?: ImageProviderCapabilities): ImageProviderCapabilities {
   if (!isImage26Model(model)) return configured ?? {};
+  // GIF 为预览能力，部分中转渠道会忽略格式参数返回静态图，仅对管理员实测开启的渠道暴露。
+  const gifEnabled = configured?.gifVerified === true;
   return {
     ...configured,
     sizeField: "size",
     resolutionField: null,
     qualities: configured?.qualities?.length ? configured.qualities : image26Qualities,
-    outputFormats: [...image26OutputFormats],
+    outputFormats: gifEnabled ? [...image26OutputFormats] : [...image26StaticOutputFormats],
     complexities: [...image26Complexities],
-    gif: image26Gif
+    ...(gifEnabled ? { gif: image26Gif } : {})
   };
+}
+
+export function validateGifCanvasBudget(params: Record<string, unknown>) {
+  if (params.output_format !== "gif") return;
+  const size = typeof params.size === "string" && params.size.trim() ? params.size.trim() : "auto";
+  const frameCount = typeof params.frame_count === "number" ? params.frame_count : GIF_DEFAULT_FRAME_COUNT;
+  const budget = checkGifCanvasBudget(size, frameCount, image26Gif);
+  if (!budget.ok) throw new Error(budget.message);
 }
 
 const image26OutputSchema = z.object({

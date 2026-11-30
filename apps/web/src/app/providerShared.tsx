@@ -65,7 +65,8 @@ export function readProviderForm(form: HTMLFormElement | null, fallback: Provide
       qualities: String(data.get("qualities") ?? fallback.imageCapabilities?.qualities?.join(",") ?? "").split(",").map(item => item.trim()).filter(Boolean),
       sizeField: data.has("sizeField") ? (data.get("sizeField") === "none" ? null : data.get("sizeField") as "size" | "image_size") : fallback.imageCapabilities?.sizeField,
       resolutionField: data.has("resolutionField") ? (data.get("resolutionField") === "none" ? null : data.get("resolutionField") as "resolution" | "image_size") : fallback.imageCapabilities?.resolutionField,
-      supportsStreaming: data.has("supportsStreamingConfigured") ? data.get("supportsStreaming") === "on" : fallback.imageCapabilities?.supportsStreaming
+      supportsStreaming: data.has("supportsStreamingConfigured") ? data.get("supportsStreaming") === "on" : fallback.imageCapabilities?.supportsStreaming,
+      gifVerified: data.has("gifVerifiedConfigured") ? data.get("gifVerified") === "on" : fallback.imageCapabilities?.gifVerified
     } : undefined
   };
 }

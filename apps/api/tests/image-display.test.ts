@@ -83,13 +83,13 @@ it("preserves the GIF from the upstream response and uses only its first frame f
     const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response(JSON.stringify({ data: [{ b64_json: gif.toString("base64") }] })));
     vi.stubGlobal("fetch", fetcher);
     const put = vi.spyOn(storage, "put");
-    const provider = await app.inject({ method: "POST", url: "/api/admin/providers", headers: headers.owner, payload: { kind: "image", name: "Mock", baseUrl: "https://mock.example", apiKey: "mock", model: "gpt-image-2.6-flare,gpt-image-2.6-sunburst,gpt-image-2", mode: "generations", imageCapabilities: { supportsStreaming: true, sizeField: "image_size", resolutionField: "resolution" } } });
+    const provider = await app.inject({ method: "POST", url: "/api/admin/providers", headers: headers.owner, payload: { kind: "image", name: "Mock", baseUrl: "https://mock.example", apiKey: "mock", model: "gpt-image-2.6-flare,gpt-image-2.6-sunburst,gpt-image-2", mode: "generations", imageCapabilities: { supportsStreaming: true, gifVerified: true, sizeField: "image_size", resolutionField: "resolution" } } });
     expect(provider.statusCode).toBe(201);
     const capabilities = await app.inject({ url: "/api/image-capabilities", headers: headers.alice });
     for (const model of ["gpt-image-2.6-flare", "gpt-image-2.6-sunburst"]) {
-      expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model, imageCapabilities: expect.objectContaining({ qualities: ["auto", "low", "medium", "high", "xhigh", "max"], sizeField: "size", resolutionField: null, outputFormats: ["png", "jpeg", "webp", "gif"], gif: { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 } }) }));
+      expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model, imageCapabilities: expect.objectContaining({ qualities: ["auto", "low", "medium", "high", "xhigh", "max"], sizeField: "size", resolutionField: null, gifVerified: true, outputFormats: ["png", "jpeg", "webp", "gif"], gif: { minFrames: 2, maxFrames: 16, minFrameDurationMs: 20 } }) }));
     }
-    expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model: "gpt-image-2", imageCapabilities: { supportsStreaming: true, sizeField: "image_size", resolutionField: "resolution" } }));
+    expect(capabilities.json().models).toContainEqual(expect.objectContaining({ model: "gpt-image-2", imageCapabilities: { supportsStreaming: true, gifVerified: true, sizeField: "image_size", resolutionField: "resolution" } }));
 
     const generation = await app.inject({ method: "POST", url: "/api/generate/stream", headers: headers.alice, payload: { providerId: provider.json().id, prompt: "lake", params: { model: "gpt-image-2.6-sunburst", size: "512x512", quality: "low", output_format: "gif", frame_count: 2 } } });
     expect(generation.statusCode).toBe(200);
@@ -102,7 +102,9 @@ it("preserves the GIF from the upstream response and uses only its first frame f
     expect(upstreamBody).not.toHaveProperty("image_size");
     expect(upstreamBody).not.toHaveProperty("resolution");
     const asset = events.at(-1).result.assets[0];
-    expect(asset.params).toMatchObject({ actualWidth: width, actualHeight: height });
+    expect(asset.mimeType).toBe("image/gif");
+    expect(asset.params).toMatchObject({ actualWidth: width, actualHeight: height, actualFrameCount: 2 });
+    expect(events.at(-1).result.warning).toBeUndefined();
     const stored = await repo.findAsset(db, asset.id);
     expect(stored).toMatchObject({ mimeType: "image/gif", originalPath: expect.stringMatching(/\.gif$/) });
     expect(put).toHaveBeenCalledWith(stored!.originalPath, gif, "image/gif");
@@ -402,7 +404,7 @@ it("decodes and preserves all 16 frames of a 2048-square GIF", async () => {
   const frameCount = 16;
   const gif = await sharp({ create: { width: side, height: side * frameCount, pageHeight: side, channels: 3, background: "blue" } })
     .gif({ delay: Array(frameCount).fill(80), keepDuplicateFrames: true }).toBuffer();
-  expect(await validateImageDecode(gif, "image/gif")).toEqual({ width: side, height: side });
+  expect(await validateImageDecode(gif, "image/gif")).toEqual({ width: side, height: side, pages: frameCount });
   const copy = await createGalleryCopy(gif, "image/gif");
   expect(await sharp(copy, { animated: true }).metadata()).toMatchObject({ pages: frameCount, pageHeight: side, width: side });
 }, 20_000);

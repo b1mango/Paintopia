@@ -10,7 +10,15 @@ import {
   type ImageGenerationPartial
 } from "../providers/imageProvider.js";
 import { type UpstreamRequestSnapshot } from "../providers/requestSnapshot.js";
-import { getRequestedImageCount } from "./imageParams.js";
+import {
+  GIF_FORMAT_MISMATCH_WARNING,
+  getRequestedImageCount,
+  image26OutputParams,
+  isFormatMismatch,
+  isImage26Model,
+  validateGifCanvasBudget,
+  type ImageFormatMismatch
+} from "./imageParams.js";
 import { HttpRequestError } from "./requestError.js";
 
 import { personalAssetExpiry, personalAssetKey, type AssetRetentionPolicy } from "../services/assetRetention.js";
@@ -71,7 +79,14 @@ type ImageProviderAttemptMetric = {
   requests?: UpstreamRequestSnapshot[];
 };
 
-type ImageOutputMetric = { assetId: string; width: number | null; height: number | null; imageUrl: string };
+type ImageOutputMetric = {
+  assetId: string;
+  width: number | null;
+  height: number | null;
+  imageUrl: string;
+  frames?: number;
+  formatMismatch?: ImageFormatMismatch;
+};
 
 export type ImageProviderRunMetrics = {
   requestedCount: number;
@@ -133,7 +148,7 @@ function isStrictImageResolution(resolution: ImageResolution) {
 
 export function stripImageResultMetadata(params: Record<string, unknown>): Record<string, unknown> {
   const serverFields = new Set([
-    "actualWidth", "actualHeight", "actualResolution", "resolutionWarning", "__paintopiaRuntime",
+    "actualWidth", "actualHeight", "actualResolution", "actualFrameCount", "formatMismatch", "resolutionWarning", "__paintopiaRuntime",
     "upstreamSize", "upstreamQuality", "upstreamResolution", "upstreamModel", "providerId", "providerName",
     "outputs", "mode", "referenceImageCount", "referenceSources", "assetIds", "errorCode", "requestId"
   ]);
@@ -153,8 +168,52 @@ export function normalizeImageRequestParams(params: Record<string, unknown>, res
     if (background && !["auto", "opaque", "transparent"].includes(background)) throw new Error("背景必须是 auto、opaque 或 transparent");
     const quality = String(params.quality ?? "high").trim();
     if (!quality || quality.length > 40) throw new Error("无效质量参数");
+    if (
+      params.output_format !== undefined
+      || params.complexity !== undefined
+      || params.frame_count !== undefined
+      || params.frame_duration_ms !== undefined
+    ) {
+      image26OutputParams(params);
+    }
     return { ...stripImageResultMetadata(params), size, resolution, quality, n: getRequestedImageCount(params), ...(background ? { background } : {}) };
   } catch (error) { throw new HttpRequestError(400, error instanceof Error ? error.message : "无效图片参数"); }
+}
+
+export function filterGifProviders(
+  providers: ImageProviderRuntime[],
+  params: Record<string, unknown>
+): { ok: true; providers: ImageProviderRuntime[]; skipped: string[] } | { ok: false; error: string } {
+  if (params.output_format !== "gif") return { ok: true, providers, skipped: [] };
+  const skipped: string[] = [];
+  let eligible = providers;
+  if (eligible.length > 0) {
+    const verified = eligible.filter((provider) => {
+      if (provider.imageCapabilities?.gifVerified === true) return true;
+      skipped.push(`${provider.name} 未开通 GIF 动图输出`);
+      return false;
+    });
+    if (verified.length === 0) return { ok: false, error: "当前渠道未开通 GIF 动图输出" };
+    const image26 = verified.filter((provider) => {
+      if (isImage26Model(provider.model)) return true;
+      skipped.push(`${provider.name} 模型 ${provider.model} 不支持 GIF 输出`);
+      return false;
+    });
+    if (image26.length === 0) return { ok: false, error: "GIF 输出仅支持 GPT Image 2.6 Flare 和 Sunburst" };
+    eligible = image26;
+  }
+  try {
+    validateGifCanvasBudget(params);
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : "GIF 尺寸与帧数超出画布上限" };
+  }
+  return { ok: true, providers: eligible, skipped };
+}
+
+export function formatMismatchWarning(assets: Array<{ params?: Record<string, unknown> }>): string | undefined {
+  return assets.some((asset) => isFormatMismatch(asset.params?.formatMismatch))
+    ? GIF_FORMAT_MISMATCH_WARNING
+    : undefined;
 }
 
 export async function filterImageProvidersByResolution(
@@ -538,7 +597,9 @@ export function imageOutputMetrics(assets: Array<{ id: string; imageUrl: string;
   return assets.map(asset => ({
     assetId: asset.id, imageUrl: asset.imageUrl,
     width: typeof asset.params.actualWidth === "number" ? asset.params.actualWidth : null,
-    height: typeof asset.params.actualHeight === "number" ? asset.params.actualHeight : null
+    height: typeof asset.params.actualHeight === "number" ? asset.params.actualHeight : null,
+    ...(typeof asset.params.actualFrameCount === "number" ? { frames: asset.params.actualFrameCount } : {}),
+    ...(isFormatMismatch(asset.params.formatMismatch) ? { formatMismatch: asset.params.formatMismatch } : {})
   }));
 }
 
@@ -547,6 +608,7 @@ export function withImageRuntimeMetrics(
   metrics: ImageProviderRunMetrics,
   extra: { persistMs?: number; totalMs?: number; outputs?: ImageOutputMetric[] } = {}
 ) {
+  const formatMismatch = extra.outputs?.find(output => output.formatMismatch)?.formatMismatch;
   return {
     ...params,
     __paintopiaRuntime: {
@@ -558,7 +620,8 @@ export function withImageRuntimeMetrics(
         persistMs: extra.persistMs ?? 0,
         totalMs: extra.totalMs ?? metrics.providerRequestMs + (extra.persistMs ?? 0),
         attempts: metrics.attempts,
-        outputs: extra.outputs ?? []
+        outputs: extra.outputs ?? [],
+        ...(formatMismatch ? { formatMismatch } : {})
       }
     }
   };
@@ -618,13 +681,19 @@ export async function persistGeneratedImages(
     if (!mimeType || !dimensions) throw new Error("Generated image could not be decoded");
     const objectKey = personalAssetKey(retention, userId, assetId, mimeType);
     const resolutionWarning = imageResolutionWarning(params, dimensions);
+    const isAnimatedGif = mimeType === "image/gif" && dimensions.pages >= 2;
+    const formatMismatch: ImageFormatMismatch | undefined = params.output_format === "gif" && !isAnimatedGif
+      ? { requested: "gif", actual: mimeType, frames: dimensions.pages }
+      : undefined;
     const upstreamMetadata = { ...imageProviderMetadataParams(image), resolutionWarning };
     const assetParams = {
       ...params,
       ...upstreamMetadata,
       actualWidth: dimensions.width,
       actualHeight: dimensions.height,
-      actualResolution: classifyImageResolution(dimensions.width, dimensions.height)
+      actualResolution: classifyImageResolution(dimensions.width, dimensions.height),
+      ...(isAnimatedGif ? { actualFrameCount: dimensions.pages } : {}),
+      ...(formatMismatch ? { formatMismatch } : {})
     };
     await assetStorage.put(objectKey, bytes, mimeType);
     const thumbnail = await createImageThumbnail(bytes)
@@ -688,6 +757,7 @@ export async function persistGeneratedImages(
     imageUrl: `/api/assets/${asset.id}/original`,
     displayUrl: `/api/assets/${asset.id}/display`,
     thumbnailUrl: `/api/assets/${asset.id}/thumbnail`,
+    mimeType: asset.mimeType,
     sizeBytes: asset.sizeBytes ?? null,
     ownerName,
     prompt,

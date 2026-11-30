@@ -527,7 +527,7 @@ describe("GPT Image 2.6 output options", () => {
   });
   afterEach(() => localStorage.removeItem(`paintopia:pending-generation:${user.email}`));
 
-  it("sends GIF frame parameters only for capable models and blocks out-of-range frames", async () => {
+  it("defaults GIF to 1K, enforces canvas budget with max-frame hints, and sends GIF params only for capable models", async () => {
     let finish: (value: { assets: [] }) => void = () => {};
     const generate = vi.spyOn(apiClient, "generateStream").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
     render(<AppShell user={user} />);
@@ -537,14 +537,22 @@ describe("GPT Image 2.6 output options", () => {
     fireEvent.click(screen.getByRole("switch", { name: "透明背景" }));
     fireEvent.click(screen.getByRole("button", { name: "输出格式 PNG" }));
     fireEvent.click(screen.getByRole("button", { name: "GIF" }));
-    expect(screen.getByLabelText("帧数")).toHaveValue(8);
+    // GIF 模式默认落到 1K（1024×1024，最多 7 帧）
+    expect(screen.getByRole("button", { name: "画幅 1:1 · 1K" })).toBeInTheDocument();
+    expect(screen.getByLabelText("帧数")).toHaveValue(6);
     expect(screen.getByLabelText("每帧时长(ms)")).toHaveValue(100);
     expect(screen.getByRole("switch", { name: "透明背景" })).toBeDisabled();
+
+    // 1024x1024 最多支持 7 帧，8 帧实时报错并禁提交
+    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "8" } });
+    expect(screen.getByText(/最多支持 7 帧/)).toBeInTheDocument();
+    expect(screen.getByTestId("start-generation-button")).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "17" } });
     expect(screen.getByText("帧数需为 2–16 的整数")).toBeInTheDocument();
     expect(screen.getByTestId("start-generation-button")).toBeDisabled();
-    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "12" } });
+
+    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "7" } });
     fireEvent.change(screen.getByLabelText("每帧时长(ms)"), { target: { value: "10" } });
     expect(screen.getByText("每帧时长需为不小于 20 的整数")).toBeInTheDocument();
     expect(screen.getByTestId("start-generation-button")).toBeDisabled();
@@ -552,9 +560,19 @@ describe("GPT Image 2.6 output options", () => {
     fireEvent.click(within(screen.getByRole("group", { name: "复杂度" })).getByRole("button", { name: "高" }));
     fireEvent.click(screen.getByTestId("start-generation-button"));
     await waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
-    expect(generate.mock.calls[0][0].params).toMatchObject({ model: flare, output_format: "gif", complexity: "high", frame_count: 12, frame_duration_ms: 80, background: "auto" });
-    expect(JSON.parse(localStorage.getItem(`paintopia:pending-generation:${user.email}`)!).outputOptions).toEqual({ format: "gif", complexity: "high", frameCount: "12", frameDurationMs: "80" });
+    expect(generate.mock.calls[0][0].params).toMatchObject({ model: flare, resolution: "1K", size: "1024x1024", output_format: "gif", complexity: "high", frame_count: 7, frame_duration_ms: 80, background: "auto" });
+    expect(JSON.parse(localStorage.getItem(`paintopia:pending-generation:${user.email}`)!).outputOptions).toEqual({ format: "gif", complexity: "high", frameCount: "7", frameDurationMs: "80" });
     await act(async () => finish({ assets: [] }));
+
+    // 切到 4K 时超画布预算，禁止提交；切到自动尺寸则放行 16 帧
+    fireEvent.click(screen.getByRole("button", { name: "画幅 1:1 · 1K" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "精度" })).getByRole("button", { name: "4K" }));
+    expect(screen.getByText(/超出 GIF 合成画布上限/)).toBeInTheDocument();
+    expect(screen.getByTestId("start-generation-button")).toBeDisabled();
+    fireEvent.click(within(screen.getByRole("group", { name: "精度" })).getByRole("button", { name: "自动" }));
+    fireEvent.click(screen.getByRole("button", { name: "输出格式 GIF" }));
+    fireEvent.change(screen.getByLabelText("帧数"), { target: { value: "16" } });
+    expect(screen.getByTestId("start-generation-button")).not.toBeDisabled();
 
     fireEvent.click(screen.getByRole("button", { name: "WebP" }));
     fireEvent.click(screen.getByTestId("start-generation-button"));
@@ -570,6 +588,115 @@ describe("GPT Image 2.6 output options", () => {
     await waitFor(() => expect(generate).toHaveBeenCalledTimes(3));
     for (const key of ["output_format", "complexity", "frame_count", "frame_duration_ms"]) expect(generate.mock.calls[2][0].params).not.toHaveProperty(key);
     await act(async () => finish({ assets: [] }));
+  });
+
+  it("shows formatMismatch warning and actual MIME/frames on Stage and Viewer", async () => {
+    const mismatchedAsset = {
+      id: "gif-mismatch-1",
+      imageUrl: "/api/assets/gif-mismatch-1/original",
+      displayUrl: "/api/assets/gif-mismatch-1/display",
+      thumbnailUrl: "/api/assets/gif-mismatch-1/thumbnail",
+      mimeType: "image/png",
+      sizeBytes: 512 * 1024,
+      prompt: "neon fan",
+      createdAt: "2026-11-30T00:00:00Z",
+      params: {
+        providerId: "A",
+        model: flare,
+        resolution: "1K",
+        size: "1024x1024",
+        actualWidth: 1024,
+        actualHeight: 1024,
+        quality: "high",
+        output_format: "gif",
+        frame_count: 16,
+        formatMismatch: { requested: "gif", actual: "image/png", frames: 1 }
+      }
+    };
+    const realGifAsset = {
+      id: "gif-real-1",
+      imageUrl: "/api/assets/gif-real-1/original",
+      displayUrl: "/api/assets/gif-real-1/display",
+      thumbnailUrl: "/api/assets/gif-real-1/thumbnail",
+      mimeType: "image/gif",
+      sizeBytes: 256 * 1024,
+      prompt: "flying crane",
+      createdAt: "2026-11-30T00:00:00Z",
+      params: {
+        providerId: "A",
+        model: flare,
+        resolution: "1K",
+        actualWidth: 512,
+        actualHeight: 512,
+        quality: "high",
+        output_format: "gif",
+        frame_count: 6,
+        actualFrameCount: 4
+      }
+    };
+    vi.spyOn(apiClient, "generateStream")
+      .mockResolvedValueOnce({ warning: "渠道未返回动图，已按静态图保存", assets: [mismatchedAsset] })
+      .mockResolvedValueOnce({ assets: [realGifAsset] });
+
+    render(<AppShell user={user} />);
+    await screen.findByRole("option", { name: `${flare} · 来源A` });
+    pickModel(`${flare} · 来源A`);
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+
+    // 结果卡显示实际 PNG（不显示请求参数的 GIF / 16 帧）并展示降级提示
+    await screen.findByText(/PNG · 1024 × 1024/);
+    expect(screen.getByText("渠道未返回动图，已按静态图保存")).toBeInTheDocument();
+    expect(screen.queryByText(/16 帧/)).not.toBeInTheDocument();
+
+    // 观画弹窗也展示提示与实际格式
+    fireEvent.click(screen.getByRole("button", { name: "观画" }));
+    const dialog = screen.getByRole("dialog", { name: "创作图片" });
+    expect(within(dialog).getByText("渠道未返回动图，已按静态图保存")).toBeInTheDocument();
+    expect(within(dialog).getByText("PNG")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭预览" }));
+
+    // 真 GIF 显示实际帧数（4 帧而非请求的 6 帧），无降级提示
+    fireEvent.click(screen.getByTestId("start-generation-button"));
+    await screen.findByText(/GIF · 4 帧 · 512 × 512/);
+    expect(screen.queryByText("渠道未返回动图，已按静态图保存")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "观画" }));
+    const gifDialog = screen.getByRole("dialog", { name: "创作图片" });
+    expect(within(gifDialog).getByText("GIF · 4 帧")).toBeInTheDocument();
+    expect(within(gifDialog).queryByText("渠道未返回动图，已按静态图保存")).not.toBeInTheDocument();
+  });
+
+  it("derives historical asset format strictly from mimeType without using requested output_format", async () => {
+    const legacyPngWithGifRequest = {
+      id: "legacy-1",
+      imageUrl: "/api/assets/legacy-1/original",
+      displayUrl: "/api/assets/legacy-1/display",
+      thumbnailUrl: "/api/assets/legacy-1/thumbnail",
+      mimeType: "image/png",
+      prompt: "legacy poster",
+      createdAt: "2026-11-20T00:00:00Z",
+      params: { providerId: "A", model: flare, actualWidth: 1024, actualHeight: 1024, output_format: "gif", frame_count: 16 }
+    };
+    const legacyGif = {
+      id: "legacy-2",
+      imageUrl: "/api/assets/legacy-2/original",
+      displayUrl: "/api/assets/legacy-2/display",
+      thumbnailUrl: "/api/assets/legacy-2/thumbnail",
+      mimeType: "image/gif",
+      prompt: "legacy gif",
+      createdAt: "2026-11-21T00:00:00Z",
+      params: { providerId: "A", model: flare, actualWidth: 512, actualHeight: 512, output_format: "gif", frame_count: 8 }
+    };
+    vi.mocked(globalThis.fetch).mockResolvedValue(new Response(JSON.stringify({ items: [legacyGif, legacyPngWithGifRequest], total: 2, page: 1, pageSize: 20 }), { status: 200 }));
+    render(<AppShell user={user} />);
+    const stage = screen.getByRole("region", { name: "生成预览" });
+    fireEvent.click(await screen.findByRole("button", { name: "回填参数：legacy poster" }));
+    await within(stage).findByText(/PNG · 1024 × 1024/);
+    expect(within(stage).queryByText(/GIF/)).not.toBeInTheDocument();
+    expect(screen.getByTestId("start-generation-button")).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "回填参数：legacy gif" }));
+    await within(stage).findByText(/GIF · 512 × 512/);
+    expect(within(stage).queryByText(/8 帧/)).not.toBeInTheDocument();
   });
 
   it("reuses GIF parameters from a history asset", async () => {
