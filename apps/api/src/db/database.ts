@@ -1,17 +1,44 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
-import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
-import postgres from "postgres";
-import * as dbSchema from "./schema.js";
-import { schema } from "./schema.js";
+import type Database from "better-sqlite3";
+import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import type postgresType from "postgres";
+import { createSqliteSchema, type SqliteSchema } from "./schemaFactory.js";
 import { migrate } from "./migrate.js";
 import { migratePostgres } from "./migratePostgres.js";
 import { bootstrapAdmin } from "../services/authService.js";
 import { initializePromptSourceTables } from "../services/promptSourceCache.js";
+import { recordDbDuration } from "../server/timing.js";
 
 // Increment whenever migrations or startup seeds change.
 export const SCHEMA_VERSION = "2026-11-28.1";
+
+type SqliteDeps = {
+  Database: typeof Database;
+  drizzle: typeof import("drizzle-orm/better-sqlite3").drizzle;
+  schema: SqliteSchema;
+};
+
+let sqliteDepsPromise: Promise<SqliteDeps> | null = null;
+let postgresPromise: Promise<typeof postgresType> | null = null;
+
+function loadSqliteDeps(): Promise<SqliteDeps> {
+  sqliteDepsPromise ??= Promise.all([
+    import("better-sqlite3"),
+    import("drizzle-orm/better-sqlite3"),
+    import("drizzle-orm/sqlite-core")
+  ]).then(([sqliteMod, drizzleMod, sqliteCore]) => ({
+    Database: sqliteMod.default,
+    drizzle: drizzleMod.drizzle,
+    schema: createSqliteSchema(sqliteCore)
+  }));
+  return sqliteDepsPromise;
+}
+
+function loadPostgres(): Promise<typeof postgresType> {
+  postgresPromise ??= import("postgres").then((mod) => mod.default);
+  return postgresPromise;
+}
 
 export type DatabaseValue = string | number | boolean | Date | Buffer | null;
 
@@ -23,11 +50,11 @@ export type DatabaseExecutor = {
 
 export type AppDatabase = DatabaseExecutor & {
   dialect: "sqlite" | "postgres";
-  schema: typeof schema;
+  schema?: SqliteSchema;
   dataDir: string;
   startupMetadata: Record<string, string>;
   sqlite?: {
-    db: BetterSQLite3Database<typeof dbSchema>;
+    db: BetterSQLite3Database<SqliteSchema>;
     raw: Database.Database;
   };
   transaction: <T>(work: (tx: DatabaseExecutor) => Promise<T>) => Promise<T>;
@@ -59,9 +86,10 @@ async function createSqliteDatabase(options: AppDatabaseOptions): Promise<AppDat
   mkdirSync(path.join(options.dataDir, "exports"), { recursive: true });
   mkdirSync(path.join(options.dataDir, "logs"), { recursive: true });
 
+  const { Database, drizzle, schema } = await loadSqliteDeps();
   const raw = new Database(path.join(options.dataDir, "paintopia.sqlite"));
   raw.pragma("foreign_keys = ON");
-  const db = drizzle(raw, { schema: dbSchema });
+  const db = drizzle(raw, { schema });
   const executor = createSqliteExecutor(raw);
 
   let transactionTail: Promise<void> = Promise.resolve();
@@ -104,6 +132,7 @@ async function createSqliteDatabase(options: AppDatabaseOptions): Promise<AppDat
 }
 
 async function createPostgresDatabase(options: AppDatabaseOptions): Promise<AppDatabase> {
+  const postgres = await loadPostgres();
   const client = postgres(options.databaseUrl!, {
     max: 5,
     prepare: false,
@@ -115,7 +144,6 @@ async function createPostgresDatabase(options: AppDatabaseOptions): Promise<AppD
   const database: AppDatabase = {
     ...executor,
     dialect: "postgres",
-    schema,
     dataDir: options.dataDir,
     startupMetadata: {},
     transaction: async (work) => client.begin(async (transactionClient) => (
@@ -182,33 +210,42 @@ async function initializeDatabase(database: AppDatabase, options: AppDatabaseOpt
   database.startupMetadata = { ...metadata, ...initialized, schema_version: startupVersion(options) };
 }
 
+async function timeDbOperation<T>(work: () => T | Promise<T>): Promise<T> {
+  const start = performance.now();
+  try {
+    return await work();
+  } finally {
+    recordDbDuration(performance.now() - start);
+  }
+}
+
 function createSqliteExecutor(raw: Database.Database): DatabaseExecutor {
   return {
-    query: async <T>(sql: string, params: DatabaseValue[] = []) => (
-      raw.prepare(sql).all(...params.map(normalizeSqliteValue)) as T[]
+    query: async <T>(sql: string, params: DatabaseValue[] = []) => timeDbOperation(
+      () => raw.prepare(sql).all(...params.map(normalizeSqliteValue)) as T[]
     ),
-    queryOne: async <T>(sql: string, params: DatabaseValue[] = []) => (
-      raw.prepare(sql).get(...params.map(normalizeSqliteValue)) as T | undefined
+    queryOne: async <T>(sql: string, params: DatabaseValue[] = []) => timeDbOperation(
+      () => raw.prepare(sql).get(...params.map(normalizeSqliteValue)) as T | undefined
     ),
-    execute: async (sql: string, params: DatabaseValue[] = []) => (
-      raw.prepare(sql).run(...params.map(normalizeSqliteValue)).changes
+    execute: async (sql: string, params: DatabaseValue[] = []) => timeDbOperation(
+      () => raw.prepare(sql).run(...params.map(normalizeSqliteValue)).changes
     )
   };
 }
 
 function createPostgresExecutor(client: any): DatabaseExecutor {
   return {
-    query: async <T>(sql: string, params: DatabaseValue[] = []) => (
-      await client.unsafe(postgresPlaceholders(sql), params.map(normalizePostgresValue)) as T[]
+    query: async <T>(sql: string, params: DatabaseValue[] = []) => timeDbOperation(
+      async () => await client.unsafe(postgresPlaceholders(sql), params.map(normalizePostgresValue)) as T[]
     ),
-    queryOne: async <T>(sql: string, params: DatabaseValue[] = []) => {
+    queryOne: async <T>(sql: string, params: DatabaseValue[] = []) => timeDbOperation(async () => {
       const rows = await client.unsafe(postgresPlaceholders(sql), params.map(normalizePostgresValue)) as T[];
       return rows[0];
-    },
-    execute: async (sql: string, params: DatabaseValue[] = []) => {
+    }),
+    execute: async (sql: string, params: DatabaseValue[] = []) => timeDbOperation(async () => {
       const result = await client.unsafe(postgresPlaceholders(sql), params.map(normalizePostgresValue)) as { count?: number };
       return Number(result.count ?? 0);
-    }
+    })
   };
 }
 

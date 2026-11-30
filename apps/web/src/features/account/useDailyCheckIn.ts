@@ -23,7 +23,7 @@ const FOCUS_REFRESH_MS = 5 * 60 * 1000;
  * 应用级签到状态：只在登录后的外壳里挂载一次，顶栏、菜单和个人资料页共用。
  * 跨日（服务端 nextResetAt）自动刷新；领取期间及领取后，旧的读取响应不会覆盖结果。
  */
-export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number) => void): DailyCheckInControl {
+export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number) => void, enabled = true): DailyCheckInControl {
   const [status, setStatus] = useState<DailyCheckInStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -38,6 +38,7 @@ export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number)
   quotaRef.current = onQuotaChange;
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let loadedAt = 0;
@@ -66,7 +67,7 @@ export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number)
     };
     window.addEventListener("focus", onFocus);
     return () => { controller.abort(); clearTimeout(timer); window.removeEventListener("focus", onFocus); };
-  }, [account, reloadKey]);
+  }, [account, reloadKey, enabled]);
 
   // 切换账户时清空上一账户的状态。
   useEffect(() => {
@@ -76,7 +77,7 @@ export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number)
 
   const claim = useCallback(() => {
     const current = statusRef.current;
-    if (claiming.current || !current || current.checkedIn) return;
+    if (!enabled || claiming.current || !current || current.checkedIn) return;
     claiming.current = true; ++revision.current;
     setBusy(true); setError(""); setNotice("");
     void (async () => {
@@ -91,7 +92,7 @@ export function useDailyCheckIn(account: string, onQuotaChange?: (quota: number)
         setError(cause instanceof Error ? cause.message : "签到未完成，请重试");
       } finally { claiming.current = false; setBusy(false); }
     })();
-  }, []);
+  }, [enabled]);
 
   const reload = useCallback(() => { setLoading(true); setError(""); setReloadKey(key => key + 1); }, []);
 

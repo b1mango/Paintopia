@@ -17,5 +17,10 @@
       "pattern": "media.b1mango.cc",
       "custom_domain": true
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  }
 }

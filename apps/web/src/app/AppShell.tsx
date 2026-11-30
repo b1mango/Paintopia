@@ -27,9 +27,9 @@ const UsageLogView = lazyPage(() => import("./StatsView"), "UsageLogView");
 const ConfigView = lazyPage(() => import("./ConfigView"), "ConfigView");
 export const preloadAppPages = () => Promise.all([PromptLibraryView, GalleryView, AssetsView, ProfileView, SettingsView, UsageLogView, ConfigView].map(page => page.preload()));
 
-type AppShellProps = { user: PaintopiaUser; activeModule?: ModuleId; onNavigate?: (moduleId: ModuleId) => void; onLogout?: () => void };
+type AppShellProps = { user: PaintopiaUser; activeModule?: ModuleId; authVerified?: boolean; authVerifyFailed?: boolean; onRetryAuth?: () => void; onNavigate?: (moduleId: ModuleId) => void; onLogout?: () => void };
 
-export function AppShell({ user, activeModule = "create", onNavigate, onLogout }: AppShellProps) {
+export function AppShell({ user, activeModule = "create", authVerified = true, authVerifyFailed = false, onRetryAuth, onNavigate, onLogout }: AppShellProps) {
   const { theme, language, reduceMotion, setTheme, setLanguage, setReduceMotion } = useUiStore();
   const resolvedTheme = useResolvedTheme();
 
@@ -66,7 +66,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
   const [assetIndex, setAssetIndex] = useState(0);
   const [refreshKey, setRefreshKey] = useState(0);
   const [remainingQuota, setRemainingQuota] = useState(user.quota);
-  const checkIn = useDailyCheckIn(user.id ?? user.email, setRemainingQuota);
+  const checkIn = useDailyCheckIn(user.id ?? user.email, setRemainingQuota, authVerified);
   const [quotaPricingRules, setQuotaPricingRules] = useState<QuotaPricingRule[]>(defaultQuotaPricingRules);
 
   const applySizePreset = (resolution: string, ratio: string) => {
@@ -95,32 +95,36 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
     setRemainingQuota(user.quota);
   }, [user.quota]);
 
-  const isAdmin = user.role === "admin";
-  useEffect(() => whenIdle(() => {
-    void PromptLibraryView.preload();
-    void GalleryView.preload();
-    void AssetsView.preload();
-    if (isAdmin) void ConfigView.preload();
-  }), [isAdmin]);
+  // 管理员界面与操作必须等服务端 /api/auth/me 校验通过后才放开
+  const isAdmin = authVerified && user.role === "admin";
+  useEffect(() => {
+    if (!authVerified) return;
+    return whenIdle(() => {
+      void PromptLibraryView.preload();
+      void GalleryView.preload();
+      void AssetsView.preload();
+      if (isAdmin) void ConfigView.preload();
+    });
+  }, [authVerified, isAdmin]);
 
   const hasAssetReferences = assetIds.length > 0;
   useEffect(() => {
-    if (!referencesWanted && !hasAssetReferences) return;
+    if (!authVerified || (!referencesWanted && !hasAssetReferences)) return;
     apiClient.listAssets().then(setReferenceAssets).catch(() => setReferenceAssets([]));
-  }, [referencesWanted, hasAssetReferences, refreshKey]);
+  }, [authVerified, referencesWanted, hasAssetReferences, refreshKey]);
 
   // 定价与渠道能力只服务创作页；其他页面不请求
   const onCreatePage = activeModule === "create";
   useEffect(() => {
-    if (!onCreatePage) return;
+    if (!authVerified || !onCreatePage) return;
     let live = true;
     const refresh = () => { void apiClient.listQuotaPricing().then(rules => { if(live) setQuotaPricingRules(rules); }).catch(() => {}); };
     refresh(); window.addEventListener("paintopia-pricing-updated", refresh); window.addEventListener("focus", refresh); window.addEventListener("storage", refresh);
     return () => { live=false; window.removeEventListener("paintopia-pricing-updated",refresh); window.removeEventListener("focus",refresh); window.removeEventListener("storage",refresh); };
-  }, [onCreatePage]);
+  }, [authVerified, onCreatePage]);
 
   useEffect(() => {
-    if (!onCreatePage) return;
+    if (!authVerified || !onCreatePage) return;
     let cancelled = false;
     let latestRequest = 0;
     const refresh = async () => {
@@ -149,7 +153,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("focus", refresh);
     };
-  }, [onCreatePage, mode]);
+  }, [authVerified, onCreatePage, mode]);
 
   useEffect(() => {
     const activeCapability = imageCapabilities.find((item) => capabilityKey(item) === imageModel);
@@ -236,7 +240,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
   }
 
   async function startGeneration() {
-    if (!prompt.trim() || isGenerating || !imageCapabilities.length) return;
+    if (!authVerified || !prompt.trim() || isGenerating || !imageCapabilities.length) return;
     historyDraft.current = null; setSelectedHistoryId(null);
     const startedAt = Date.now();
     const clientRequestId = createClientRequestId();
@@ -283,11 +287,11 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
   // 刷新前有进行中的生成：恢复参数与「落墨中」，轮询服务端直到出结果
   const resumed = useRef(false);
   useEffect(() => {
-    if (resumed.current) return;
+    if (!authVerified || resumed.current) return;
     resumed.current = true;
     const pending = loadPendingGeneration(pendingKey);
     if (pending) void resumeGeneration(pending);
-  }, []);
+  }, [authVerified]);
 
   async function resumeGeneration(pending: PendingGeneration) {
     restoredSource.current = null;
@@ -370,10 +374,10 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       <TopNavigation
         activeModule={activeModule}
         userEmail={user.email}
-        isAdmin={user.role === "admin"}
+        isAdmin={isAdmin}
         theme={theme}
-        quota={remainingQuota}
-        checkIn={checkIn}
+        quota={authVerified ? remainingQuota : undefined}
+        checkIn={authVerified ? checkIn : undefined}
         onNavigate={(moduleId) => onNavigate?.(moduleId)}
         onToggleTheme={() => setTheme(resolvedTheme === "light" ? "dark" : "light")}
         onLogout={() => { clearMediaCache(); onLogout?.(); }}
@@ -381,6 +385,7 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
       {pendingLibraryPrompt !== null ? <PromptApplyDialog currentPrompt={prompt} incomingPrompt={pendingLibraryPrompt} onApply={text => { setPrompt(text); onNavigate?.("create"); }} onClose={() => setPendingLibraryPrompt(null)} /> : null}
       <main className={`${shell.main} ${isCreate ? shell.createMain : shell.pageMain}`}>
         <div className={`${shell.content} ${isCreate ? shell.createContent : shell.pageContent}`} key={activeModule.startsWith("config") ? "config" : activeModule}>
+          {!authVerified ? <PageSkeleton activeModule={activeModule} verifyFailed={authVerifyFailed} onRetry={onRetryAuth} /> : <>
           {isCreate ? <CreateView prompt={prompt} setPrompt={setPrompt}
             files={files} setFiles={(next) => { restoredSource.current = null; setFiles(next); }}
             assetIds={assetIds} setAssetIds={(next) => { restoredSource.current = null; setAssetIds(next); }}
@@ -399,18 +404,64 @@ export function AppShell({ user, activeModule = "create", onNavigate, onLogout }
             refreshKey={refreshKey} selectedHistoryId={selectedHistoryId} onHistoryToggle={selectHistory} onHistorySelect={restoreAsset} onClear={clearCreation}
             onOpenLibrary={() => onNavigate?.("prompt-library")} /> : null}
           <Suspense fallback={<div className={shell.pageFallback} aria-busy="true" />}>
-          {activeModule === "prompt-library" ? <PromptLibraryView onUsePrompt={applyPrompt} canManage={user.role === "admin"} /> : null}
-          {activeModule === "gallery" ? <GalleryView account={user.email} canManage={user.role === "admin"} onUsePrompt={applyPrompt} /> : null}
-          {activeModule === "assets" ? <AssetsView account={user.email} refreshKey={refreshKey} showOwner={false} canCurate={user.role === "admin"}
+          {activeModule === "prompt-library" ? <PromptLibraryView onUsePrompt={applyPrompt} canManage={isAdmin} /> : null}
+          {activeModule === "gallery" ? <GalleryView account={user.email} canManage={isAdmin} onUsePrompt={applyPrompt} /> : null}
+          {activeModule === "assets" ? <AssetsView account={user.email} refreshKey={refreshKey} showOwner={false} canCurate={isAdmin}
             onReuse={(asset) => { restoreAsset(asset); onNavigate?.("create"); }}
             onUseAsReference={(asset) => { if (!assetIds.includes(asset.id) && files.length + assetIds.length < MAX_REFERENCE_IMAGES) { restoredSource.current = null; setAssetIds([...assetIds, asset.id]); setReferencesWanted(true); } onNavigate?.("create"); }} /> : null}
           {activeModule === "usage-log" ? <UsageLogView /> : null}
           {activeModule === "profile" ? <div className={shell.settingsLayout}><ProfileView user={{...user,quota:remainingQuota}} checkIn={checkIn} onLogout={onLogout} /></div> : null}
           {activeModule === "settings" ? <div className={shell.settingsLayout}><SettingsView theme={theme} language={language} reduceMotion={reduceMotion} setTheme={setTheme} setLanguage={setLanguage} setReduceMotion={setReduceMotion} /></div> : null}
-          {(activeModule === "config" || activeModule.startsWith("config-")) && user.role === "admin" ? <ConfigView section={(activeModule === "config" ? "stats" : activeModule.slice(7)) as ConfigSection} onSectionChange={section => onNavigate?.(section === "stats" ? "config" : ("config-" + section) as ModuleId)} /> : null}
+          {(activeModule === "config" || activeModule.startsWith("config-")) && isAdmin ? <ConfigView section={(activeModule === "config" ? "stats" : activeModule.slice(7)) as ConfigSection} onSectionChange={section => onNavigate?.(section === "stats" ? "config" : ("config-" + section) as ModuleId)} /> : null}
           </Suspense>
+          </>}
         </div>
       </main>
+    </div>
+  );
+}
+
+function PageSkeleton({ activeModule, verifyFailed, onRetry }: { activeModule: ModuleId; verifyFailed?: boolean; onRetry?: () => void }) {
+  const errorNotice = verifyFailed ? (
+    <div className={shell.skeletonErrorBar} role="alert">
+      <span>连接服务器失败</span>
+      <button type="button" className={shell.skeletonRetryButton} onClick={onRetry}>重试</button>
+    </div>
+  ) : null;
+
+  if (activeModule === "create") {
+    return (
+      <div className={shell.skeletonCreateWrap} data-testid="page-skeleton" aria-busy={!verifyFailed}>
+        {errorNotice}
+        <div className={shell.skeletonCreate} role={verifyFailed ? undefined : "status"} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+          <div className={shell.skeletonRail} aria-hidden="true">
+            {[0, 1, 2, 3, 4].map((index) => <div key={index} className={`${shell.skeletonThumb} ${shell.skeletonBlock}`} />)}
+          </div>
+          <div className={shell.skeletonStageWrap} aria-hidden="true">
+            <div className={`${shell.skeletonStage} ${shell.skeletonBlock}`} />
+            <div className={`${shell.skeletonComposer} ${shell.skeletonBlock}`} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  if (activeModule === "gallery" || activeModule === "assets" || activeModule === "prompt-library") {
+    return (
+      <div className={shell.skeletonPage} data-testid="page-skeleton" role={verifyFailed ? undefined : "status"} aria-busy={!verifyFailed} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+        {errorNotice}
+        <div className={`${shell.skeletonToolbar} ${shell.skeletonBlock}`} aria-hidden="true" />
+        <div className={shell.skeletonGrid} aria-hidden="true">
+          {[0, 1, 2, 3, 4, 5].map((index) => <div key={index} className={`${shell.skeletonCard} ${shell.skeletonBlock}`} />)}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className={shell.skeletonPanel} data-testid="page-skeleton" role={verifyFailed ? undefined : "status"} aria-busy={!verifyFailed} aria-label={verifyFailed ? undefined : "正在校验登录状态"}>
+      {errorNotice}
+      <div className={`${shell.skeletonLine} ${shell.skeletonLineShort} ${shell.skeletonBlock}`} aria-hidden="true" />
+      <div className={`${shell.skeletonLine} ${shell.skeletonBlock}`} aria-hidden="true" />
+      <div className={`${shell.skeletonLine} ${shell.skeletonBlock}`} aria-hidden="true" />
     </div>
   );
 }

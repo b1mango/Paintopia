@@ -1,7 +1,7 @@
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { nanoid } from "nanoid";
 import { z } from "zod";
 import { createAppDatabase } from "./db/database.js";
@@ -30,6 +30,14 @@ import { registerThumbnailsRoutes } from "./routes/thumbnails.js";
 import { bootstrapDefaultPromptTemplates, bootstrapDefaultTextProvider, bootstrapInviteCode, validateProductionConfig } from "./server/bootstrap.js";
 import type { ServerContext } from "./server/context.js";
 import type { CreateServerOptions } from "./server/options.js";
+import {
+  extractDbRegion,
+  formatServerTiming,
+  roundTimingMs,
+  runWithRequestTiming,
+  type BootTiming,
+  type RequestTimingStore
+} from "./server/timing.js";
 import { resolveAssetRetentionPolicy } from "./services/assetRetention.js";
 import { createAssetStorage } from "./services/assetStorage.js";
 import { copyAssetObject } from "./services/assets.js";
@@ -40,10 +48,14 @@ import { HttpRequestError, serviceError, ServiceRequestError } from "./services/
 export type { CreateServerOptions } from "./server/options.js";
 
 export async function createServer(options: CreateServerOptions): Promise<FastifyInstance> {
+  const createServerStartedAt = performance.now();
+  const moduleLoadMs = options.moduleLoadMs ?? 0;
+
   validateProductionConfig(options);
 
   const providerSecrets = createProviderSecretCodec(options.providerEncryptionKey);
 
+  const dbInitStartedAt = performance.now();
   const appDb = await createAppDatabase({
     dataDir: options.dataDir,
     databaseUrl: options.databaseUrl,
@@ -57,6 +69,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
       return { owner_user_id: retention.ownerUserId ?? "" };
     }
   });
+  const dbInitMs = performance.now() - dbInitStartedAt;
 
   const assetStorage = createAssetStorage(options.dataDir, options.r2);
 
@@ -94,9 +107,37 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
     (_request, body, done) => done(null, body)
   );
 
+  const bootTiming: BootTiming = {
+    moduleLoadMs,
+    dbInitMs,
+    createServerMs: 0,
+    bootMs: 0
+  };
+  let coldRequestPending = true;
+  const requestTimings = new WeakMap<FastifyRequest, RequestTimingStore>();
+
+  // Enter AsyncLocalStorage via callback-style hook so downstream hooks and route handlers inherit the per-request DB timer.
+  app.addHook("onRequest", (request, _reply, done) => {
+    const isCold = coldRequestPending;
+    coldRequestPending = false;
+    const store: RequestTimingStore = { startMs: performance.now(), dbMs: 0, isCold };
+    requestTimings.set(request, store);
+    runWithRequestTiming(store, done);
+  });
+
+  app.addHook("onSend", async (request, reply, payload) => {
+    const store = requestTimings.get(request);
+    if (store) {
+      const appMs = performance.now() - store.startMs;
+      reply.header("Server-Timing", formatServerTiming(bootTiming, store, appMs));
+    }
+    return payload;
+  });
+
   await app.register(cors, {
     origin: options.webOrigin,
-    credentials: true
+    credentials: true,
+    exposedHeaders: ["Server-Timing"]
   });
 
   await app.register(cookie, {
@@ -122,6 +163,7 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
     reply.header("Cache-Control", "no-store");
     reply.header("Referrer-Policy", "same-origin");
     reply.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    reply.header("Timing-Allow-Origin", options.webOrigin);
     if (options.production) {
       reply.header("Strict-Transport-Security", "max-age=31536000");
     }
@@ -158,6 +200,20 @@ export async function createServer(options: CreateServerOptions): Promise<Fastif
   await registerPromptSourceRoutes(app, { db: appDb, requireAuth: ctx.requireAuth, cronSecret: options.cronSecret });
 
   registerDailyCheckInRoutes(app, ctx);
+
+  bootTiming.createServerMs = performance.now() - createServerStartedAt;
+  bootTiming.bootMs = bootTiming.moduleLoadMs + bootTiming.createServerMs;
+  if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+    console.info(JSON.stringify({
+      event: "api.cold_start",
+      moduleLoadMs: roundTimingMs(bootTiming.moduleLoadMs),
+      dbInitMs: roundTimingMs(bootTiming.dbInitMs),
+      createServerMs: roundTimingMs(bootTiming.createServerMs),
+      bootMs: roundTimingMs(bootTiming.bootMs),
+      dbDialect: appDb.dialect,
+      dbRegion: extractDbRegion(options.databaseUrl)
+    }));
+  }
 
   return app;
 }

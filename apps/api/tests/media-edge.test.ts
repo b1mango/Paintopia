@@ -96,3 +96,20 @@ it("keeps HEAD, If-Range, missing objects and attachment cache metadata semantic
   expect(missing.status).toBe(404);expect(missing.headers.get("cache-control")).toBe("no-store");
   await Promise.all(tasks);
 });
+
+it("pings /api/health on the 5-minute keep-alive schedule", async () => {
+  const cancel = vi.fn(async () => {});
+  const fetchSpy = vi.fn(async () => ({ ok: true, status: 200, body: { cancel } }) as unknown as Response);
+  vi.stubGlobal("fetch", fetchSpy);
+  const waitUntil = vi.fn((promise: Promise<unknown>) => promise);
+
+  await worker.scheduled({ cron: "*/5 * * * *" }, {}, { waitUntil });
+
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(fetchSpy).toHaveBeenCalledWith(
+    "https://paintopia.b1mango.cc/api/health",
+    expect.objectContaining({ method: "GET" })
+  );
+  expect(waitUntil).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledTimes(1);
+});

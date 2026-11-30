@@ -1,5 +1,6 @@
 // Only signed image objects are accessible; authenticate even on a warm cache.
 const imageKey = /^(?:thumbnails\/[\w-]+\.webp|(?:temporary|pending|permanent)\/[\w-]+\/[\w-]+\.(?:png|jpe?g|webp|gif)|gallery\/[\w-]+\.(?:png|jpe?g|webp|gif))$/;
+const KEEP_ALIVE_URL = "https://paintopia.b1mango.cc/api/health";
 export default {
   async fetch(request, env, ctx) {
     if (!['GET','HEAD'].includes(request.method)) return new Response(null,{status:405});
@@ -51,5 +52,14 @@ export default {
       ctx.waitUntil(cache.put(cacheKey,new Response(copy.body,{headers:cacheHeaders})).catch(()=>{}));
     }
     return response;
+  },
+  async scheduled(_controller, _env, ctx) {
+    // Keep the Vercel API function warm; /api/health never queries Postgres so Neon stays idle.
+    const ping = fetch(KEEP_ALIVE_URL, {
+      method: "GET",
+      headers: { "User-Agent": "paintopia-media-keepalive" }
+    }).then((response) => response.body?.cancel());
+    if (ctx?.waitUntil) ctx.waitUntil(ping);
+    await ping;
   }
 };

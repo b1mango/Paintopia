@@ -32,7 +32,7 @@ describe("bootstrap admin", () => {
     expect(admin && verifyPassword("paintopia123", admin.passwordHash)).toBe(true);
 
     await appDb.bootstrap();
-    const allUsers = appDb.sqlite!.db.select().from(appDb.schema.users).all();
+    const allUsers = appDb.sqlite!.db.select().from(appDb.schema!.users).all();
     expect(allUsers).toHaveLength(1);
     await appDb.close();
   });

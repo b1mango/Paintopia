@@ -1,13 +1,12 @@
 import type { CuratedPrompt } from "@paintopia/shared";
 import type { FastifyInstance, FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
 import { nanoid } from "nanoid";
-import sharp from "sharp";
 import { z } from "zod";
 import type { AppDatabase, DatabaseValue } from "../db/database.js";
 import { findAsset, writeAuditLog, type AssetRecord } from "../db/repository.js";
 import type { AssetStorage } from "../services/assetStorage.js";
 import { storageExtension } from "../services/assets.js";
-import { createImageThumbnail } from "../services/imageThumbnail.js";
+import { createImageThumbnail, loadSharp } from "../services/imageThumbnail.js";
 
 import { serializeCuratedPrompt, type CuratedPromptRecord } from "../services/curatedPrompts.js";
 const contentSchema = z.object({
@@ -54,6 +53,7 @@ export function registerCuratedPromptRoutes(app: FastifyInstance, options: {
     try {
       await copyAsset(asset, objectKey);
       const bytes = await storage.read(objectKey);
+      const sharp = await loadSharp();
       const metadata = await sharp(bytes).metadata();
       const thumbnail = await createImageThumbnail(bytes);
       await storage.put(thumbKey, thumbnail, "image/webp");

@@ -5,8 +5,11 @@ import { loadConfig } from "./config/env.js";
 // Vercel's Fastify detector requires the entrypoint itself to import the framework.
 void Fastify;
 
+// Capture module load duration immediately after static imports finish.
+const moduleLoadMs = performance.now();
+
 const config = loadConfig();
-const app = await createServer(config);
+const app = await createServer({ ...config, moduleLoadMs });
 
 void app.listen({
   host: config.host,

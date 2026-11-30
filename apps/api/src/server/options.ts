@@ -18,6 +18,7 @@ export type CreateServerOptions = {
   pendingGalleryRetentionDays?: number;
   cronSecret?: string;
   prohibitedTerms?: string[];
+  moduleLoadMs?: number;
   r2?: R2StorageConfig;
   defaultTextProvider?: {
     name: string;
