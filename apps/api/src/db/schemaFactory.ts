@@ -101,6 +101,7 @@ export function createSqliteSchema(core: typeof sqliteCore) {
     jobId: text("job_id").references(() => generationJobs.id, { onDelete: "set null" }),
     originalPath: text("original_path").notNull(),
     thumbPath: text("thumb_path"),
+    thumbSmallReadyAt: integer("thumb_small_ready_at", { mode: "timestamp_ms" }),
     storageBackend: text("storage_backend", { enum: ["local", "r2"] }).notNull().default("local"),
     mimeType: text("mime_type").notNull().default("image/png"),
     sizeBytes: integer("size_bytes"),
@@ -122,6 +123,7 @@ export function createSqliteSchema(core: typeof sqliteCore) {
     reviewedBy: text("reviewed_by").references(() => users.id, { onDelete: "set null" }),
     reviewedAt: integer("reviewed_at", { mode: "timestamp_ms" }),
     rejectionReason: text("rejection_reason"),
+    thumbReadyAt: integer("thumb_ready_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull()
   });
 

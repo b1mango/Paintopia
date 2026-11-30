@@ -702,6 +702,7 @@ export async function persistGeneratedImages(
         return null;
       });
     let thumbPath: string | null = null;
+    let thumbSmallReadyAt: Date | null = null;
     if (thumbnail) {
       if (mimeType !== "image/gif") {
         // 高清预览只为观画提速；失败不影响已付费的原图，/display 首次访问时会再生成
@@ -716,6 +717,7 @@ export async function persistGeneratedImages(
         await assetStorage.put(key, thumbnail, "image/webp");
         await assetStorage.put(`thumbnails/${assetId}-320.webp`, await createImageThumbnail(thumbnail, 320), "image/webp");
         thumbPath = key;
+        thumbSmallReadyAt = new Date();
       } catch (error) {
         console.warn("Paintopia thumbnail generation failed", error instanceof Error ? error.message : error);
       }
@@ -727,6 +729,7 @@ export async function persistGeneratedImages(
       jobId,
       originalPath: objectKey,
       thumbPath,
+      thumbSmallReadyAt,
       storageBackend: assetStorage.backend,
       mimeType,
       sizeBytes: bytes.length,

@@ -37,8 +37,8 @@ export async function storeAssetThumbnail(
   const key = assetThumbnailKey(asset.id);
   await storage.put(key, thumbnail, "image/webp");
   await storage.put(`thumbnails/${asset.id}-320.webp`, await createImageThumbnail(thumbnail, 320), "image/webp");
-  if (asset.thumbPath !== key) {
-    await repo.updateAssetThumbnail(appDb, asset.id, key);
+  if (asset.thumbPath !== key || !asset.thumbSmallReadyAt) {
+    await repo.updateAssetThumbnail(appDb, asset.id, key, new Date());
   }
   return key;
 }
@@ -49,12 +49,17 @@ export async function getAssetThumbnailKey(
   asset: repo.AssetRecord,
   small: boolean
 ) {
-  const key = asset.thumbPath ?? await storeAssetThumbnail(appDb, storage, asset);
-  if (!small) return key;
   const smallKey = `thumbnails/${asset.id}-320.webp`;
-  if (!await storage.head(smallKey)) {
-    await storage.put(smallKey, await createImageThumbnail(await storage.read(key), 320), "image/webp");
+  if (!asset.thumbPath) {
+    const key = await storeAssetThumbnail(appDb, storage, asset);
+    return small ? smallKey : key;
   }
+  if (!small) return asset.thumbPath;
+  if (asset.thumbSmallReadyAt) return smallKey;
+  if (!await storage.head(smallKey)) {
+    await storage.put(smallKey, await createImageThumbnail(await storage.read(asset.thumbPath), 320), "image/webp");
+  }
+  await repo.markAssetSmallThumbnailReady(appDb, asset.id);
   return smallKey;
 }
 

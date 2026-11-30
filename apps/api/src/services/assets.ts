@@ -55,18 +55,23 @@ export async function listGalleryItems(appDb: AppDatabase, userId: string, role:
   const items = (await repo.listGalleryWithAuthor(appDb))
     .filter((item) => item.status === "approved" || role === "admin" || item.userId === userId);
   const tags = await repo.listGalleryTags(appDb, items.map((item) => item.id));
-  return Promise.all(items.map(item => serializeGalleryItem(appDb, item, item.authorEmail, tags.get(item.id))));
+  const now = Date.now();
+  return Promise.all(items.map(item => serializeGalleryItem(appDb, item, item.authorEmail, tags.get(item.id), now)));
 }
 
 export async function serializeGalleryItem(
   appDb: AppDatabase,
   item: repo.GalleryItemRecord,
   authorEmail?: string,
-  knownTags?: GalleryTag[]
+  knownTags?: GalleryTag[],
+  now = Date.now()
 ) {
   const email = authorEmail ?? await getUserEmailById(appDb, item.userId) ?? "";
   const tags = knownTags ?? (await repo.listGalleryTags(appDb, [item.id])).get(item.id) ?? [];
   const mimeType = galleryCopyMimeType(item.objectKey);
+  const thumbnailEdgeUrl = item.thumbReadyAt && item.status !== "rejected"
+    ? createMediaEdgeUrl(galleryThumbnailKey(item.id, false), "image/webp", now)
+    : null;
   return {
     id: item.id,
     assetId: item.assetId,
@@ -74,6 +79,8 @@ export async function serializeGalleryItem(
     imageUrl: `/api/gallery/${item.id}/image`,
     displayUrl: `/api/gallery/${item.id}/display`,
     thumbnailUrl: `/api/gallery/${item.id}/thumbnail`,
+    thumbnailEdgeUrl,
+    thumbnailEdgeExpiresAt: mediaEdgeClientExpiry(now),
     ...(mimeType ? { mimeType } : {}),
     authorName: displayAuthorName(email),
     title: item.title,
