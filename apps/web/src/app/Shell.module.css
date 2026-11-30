@@ -68,3 +68,118 @@
 .pageFallback {
   min-height: 60vh;
 }
+
+.skeletonCreate {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.skeletonRail {
+  border-right: 1px solid var(--hair);
+  padding: 16px 12px;
+  display: grid;
+  align-content: start;
+  gap: 10px;
+}
+
+.skeletonStageWrap {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 20px;
+  padding: 28px 32px;
+  min-height: 0;
+}
+
+.skeletonStage {
+  width: min(720px, 100%);
+  height: 100%;
+  min-height: 220px;
+  margin: 0 auto;
+  border-radius: var(--radius-card);
+}
+
+.skeletonComposer {
+  width: min(760px, 100%);
+  height: 112px;
+  margin: 0 auto;
+  border-radius: var(--radius-card);
+}
+
+.skeletonPage {
+  display: grid;
+  gap: 20px;
+  padding-top: 20px;
+}
+
+.skeletonToolbar {
+  height: 44px;
+  width: min(460px, 100%);
+  border-radius: 12px;
+}
+
+.skeletonGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.skeletonCard {
+  aspect-ratio: 4 / 3;
+  border-radius: var(--radius-card);
+}
+
+.skeletonPanel {
+  width: min(840px, 100%);
+  margin: 28px auto 0;
+  padding: 24px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--hair);
+  background: var(--sheet);
+  display: grid;
+  gap: 14px;
+}
+
+.skeletonLine {
+  height: 18px;
+  border-radius: 8px;
+}
+
+.skeletonLineShort {
+  width: 38%;
+  height: 24px;
+}
+
+.skeletonThumb {
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+}
+
+.skeletonBlock {
+  background: linear-gradient(90deg, var(--sheet) 0%, var(--sheet-2) 50%, var(--sheet) 100%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.6s var(--ease) infinite;
+}
+
+.root[data-reduce-motion="true"] .skeletonBlock {
+  animation: none;
+  background: var(--sheet);
+}
+
+@keyframes skeleton-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -100% 0; }
+}
+
+@media (max-width: 760px) {
+  .skeletonCreate {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .skeletonRail {
+    display: none;
+  }
+  .skeletonStageWrap {
+    padding: 16px;
+  }
+}

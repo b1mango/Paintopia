@@ -21,3 +21,20 @@ npx wrangler deploy --config infra/cloudflare/media-worker/wrangler.jsonc
 ```
 
 Verify a fresh download from both creation and assets: the final response must return the original image with `Content-Disposition: attachment`, while unsigned requests must still return 403. Re-enter through the application to obtain a fresh signature; reloading an expired media URL is not a valid check.
+
+## API 保活定时任务（Cron Trigger）
+
+`wrangler.jsonc` 配置了 `*/5 * * * *` 定时触发器，Worker 的 `scheduled` 处理器每 5 分钟向 `https://paintopia.b1mango.cc/api/health` 发送一次 `GET` 请求，用于降低 Vercel API 函数的冷启动概率。`/api/health` 不访问数据库，因此保活请求不会唤醒处于挂起状态的 Neon 实例。
+
+部署包含定时任务的 Worker：
+
+```sh
+npm --workspace @paintopia/api test -- tests/media-edge.test.ts
+npx wrangler deploy --config infra/cloudflare/media-worker/wrangler.jsonc
+```
+
+部署后验证：
+
+1. 在 Cloudflare Dashboard → Workers & Pages → `paintopia-media` → **Settings → Triggers → Cron Triggers** 确认已出现 `*/5 * * * *`。
+2. 等待超过 5 分钟（或通过 Cloudflare Dashboard 手动触发一次 Cron）后，查看触发记录是否为成功状态，并在浏览器或终端请求 `/api/health` 观察响应头 `Server-Timing`：温热实例应只包含 `db;dur=0, app;dur=...`，不再反复出现 `cold;desc="1"`。
+3. 无需新增任何 Worker 密钥或环境变量；仍保持 `observability.enabled = false`。

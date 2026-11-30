@@ -1,17 +1,24 @@
-import {
-  CopyObjectCommand,
-  DeleteObjectCommand,
-  GetObjectCommand,
-  HeadObjectCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-  S3Client
-} from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import type { S3Client } from "@aws-sdk/client-s3";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, readdir, stat, unlink, writeFile, copyFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+
+type S3Module = typeof import("@aws-sdk/client-s3");
+type PresignerModule = typeof import("@aws-sdk/s3-request-presigner");
+
+let s3ModulePromise: Promise<S3Module> | null = null;
+let presignerModulePromise: Promise<PresignerModule> | null = null;
+
+function loadS3Module(): Promise<S3Module> {
+  s3ModulePromise ??= import("@aws-sdk/client-s3");
+  return s3ModulePromise;
+}
+
+function loadPresignerModule(): Promise<PresignerModule> {
+  presignerModulePromise ??= import("@aws-sdk/s3-request-presigner");
+  return presignerModulePromise;
+}
 
 export type R2StorageConfig = {
   accountId: string;
@@ -121,27 +128,36 @@ async function readLimitedUpload(body: AsyncIterable<Buffer | Uint8Array>, maxBy
 }
 
 function createR2Storage(config: R2StorageConfig): AssetStorage {
-  const client = new S3Client({
-    region: "auto",
-    endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
-    credentials: {
-      accessKeyId: config.accessKeyId,
-      secretAccessKey: config.secretAccessKey
-    }
-  });
+  let s3ClientPromise: Promise<{ s3: S3Module; client: S3Client }> | null = null;
+  const getS3 = () => {
+    s3ClientPromise ??= loadS3Module().then((s3) => ({
+      s3,
+      client: new s3.S3Client({
+        region: "auto",
+        endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
+        credentials: {
+          accessKeyId: config.accessKeyId,
+          secretAccessKey: config.secretAccessKey
+        }
+      })
+    }));
+    return s3ClientPromise;
+  };
 
   return {
     backend: "r2",
     inventory: async function* () {
+      const { s3, client } = await getS3();
       let token: string | undefined;
       do {
-        const page = await client.send(new ListObjectsV2Command({ Bucket: config.bucket, Prefix: "permanent/", ContinuationToken: token }));
+        const page = await client.send(new s3.ListObjectsV2Command({ Bucket: config.bucket, Prefix: "permanent/", ContinuationToken: token }));
         for (const object of page.Contents ?? []) if (object.Key) yield object.Key;
         token = page.NextContinuationToken;
       } while (token);
     },
     put: async (key, bytes, contentType) => {
-      await client.send(new PutObjectCommand({
+      const { s3, client } = await getS3();
+      await client.send(new s3.PutObjectCommand({
         Bucket: config.bucket,
         Key: key,
         Body: bytes,
@@ -149,13 +165,15 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
       }));
     },
     read: async (key) => {
-      const result = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key }));
+      const { s3, client } = await getS3();
+      const result = await client.send(new s3.GetObjectCommand({ Bucket: config.bucket, Key: key }));
       if (!result.Body) throw new Error("Stored image has no response body");
       return Buffer.from(await result.Body.transformToByteArray());
     },
     readUpload: async (key, maxBytes) => {
+      const { s3, client } = await getS3();
       try {
-        const result = await client.send(new GetObjectCommand({ Bucket: config.bucket, Key: key, Range: `bytes=0-${maxBytes}` }));
+        const result = await client.send(new s3.GetObjectCommand({ Bucket: config.bucket, Key: key, Range: `bytes=0-${maxBytes}` }));
         if (!(result.Body instanceof Readable)) throw new Error("Stored image has no readable response body");
         return await readLimitedUpload(result.Body, maxBytes);
       } catch (error) {
@@ -164,7 +182,8 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
       }
     },
     copy: async (sourceKey, targetKey, contentType) => {
-      await client.send(new CopyObjectCommand({
+      const { s3, client } = await getS3();
+      await client.send(new s3.CopyObjectCommand({
         Bucket: config.bucket,
         Key: targetKey,
         CopySource: encodeURIComponent(`${config.bucket}/${sourceKey}`).replaceAll("%2F", "/"),
@@ -173,11 +192,13 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
       }));
     },
     delete: async (key) => {
-      await client.send(new DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
+      const { s3, client } = await getS3();
+      await client.send(new s3.DeleteObjectCommand({ Bucket: config.bucket, Key: key }));
     },
     head: async (key) => {
+      const { s3, client } = await getS3();
       try {
-        const result = await client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+        const result = await client.send(new s3.HeadObjectCommand({ Bucket: config.bucket, Key: key }));
         return {
           sizeBytes: Number(result.ContentLength ?? 0),
           contentType: result.ContentType
@@ -188,26 +209,32 @@ function createR2Storage(config: R2StorageConfig): AssetStorage {
         throw error;
       }
     },
-    createUploadUrl: (key, contentType, expiresInSeconds = 300) => getSignedUrl(
-      client,
-      new PutObjectCommand({
-        Bucket: config.bucket,
-        Key: key,
-        ContentType: contentType
-      }),
-      { expiresIn: expiresInSeconds }
-    ),
-    createDownloadUrl: (key, expiresInSeconds = 300, downloadFileName, contentType) => getSignedUrl(
-      client,
-      new GetObjectCommand({
-        Bucket: config.bucket,
-        Key: key,
-        ResponseContentType: contentType,
-        ResponseContentDisposition: downloadFileName
-          ? 'attachment; filename="' + downloadFileName.replace(/[^A-Za-z0-9._-]/g, "_") + '"'
-          : undefined
-      }),
-      { expiresIn: expiresInSeconds }
-    )
+    createUploadUrl: async (key, contentType, expiresInSeconds = 300) => {
+      const [{ s3, client }, { getSignedUrl }] = await Promise.all([getS3(), loadPresignerModule()]);
+      return getSignedUrl(
+        client,
+        new s3.PutObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          ContentType: contentType
+        }),
+        { expiresIn: expiresInSeconds }
+      );
+    },
+    createDownloadUrl: async (key, expiresInSeconds = 300, downloadFileName, contentType) => {
+      const [{ s3, client }, { getSignedUrl }] = await Promise.all([getS3(), loadPresignerModule()]);
+      return getSignedUrl(
+        client,
+        new s3.GetObjectCommand({
+          Bucket: config.bucket,
+          Key: key,
+          ResponseContentType: contentType,
+          ResponseContentDisposition: downloadFileName
+            ? 'attachment; filename="' + downloadFileName.replace(/[^A-Za-z0-9._-]/g, "_") + '"'
+            : undefined
+        }),
+        { expiresIn: expiresInSeconds }
+      );
+    }
   };
 }

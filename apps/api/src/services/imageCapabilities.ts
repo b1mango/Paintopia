@@ -1,9 +1,9 @@
 import { parsePixelSize } from "@paintopia/shared";
-import sharp from "sharp";
 import { type AppDatabase } from "../db/database.js";
 import * as repo from "../db/repository.js";
 import { safeJsonParse } from "./assets.js";
 import { imageRequestResolution, modelImageCapabilities } from "./imageParams.js";
+import { loadSharp } from "./imageThumbnail.js";
 
 type ImageCapabilityAssetRow = {
   providerId: string;
@@ -92,6 +92,7 @@ function imageDimensionsFromParams(paramsJson: string): ImageDimensions | null {
 
 export async function decodedImageDimensions(bytes: Buffer): Promise<ImageDimensions | null> {
   try {
+    const sharp = await loadSharp();
     const metadata = await sharp(bytes).metadata();
     if (metadata.width && metadata.height) return { width: metadata.width, height: metadata.height };
   } catch { /* Keep header support for older stored assets. */ }

@@ -1,10 +1,19 @@
-import sharp, { type Sharp } from "sharp";
+import type sharpType from "sharp";
+import type { Sharp } from "sharp";
 
 const THUMBNAIL_MAX_EDGE = 640;
 const DISPLAY_MAX_EDGE = 2560;
 const MAX_FRAME_PIXELS = 33_554_432;
 
-function imageDecoder(bytes: Buffer, mimeType: string) {
+let sharpPromise: Promise<typeof sharpType> | null = null;
+
+export function loadSharp(): Promise<typeof sharpType> {
+  sharpPromise ??= import("sharp").then((mod) => mod.default);
+  return sharpPromise;
+}
+
+async function imageDecoder(bytes: Buffer, mimeType: string) {
+  const sharp = await loadSharp();
   return sharp(bytes, {
     animated: true,
     failOn: "warning",
@@ -21,7 +30,7 @@ async function imageFrameDimensions(image: Sharp) {
 
 export async function validateImageDecode(bytes: Buffer, mimeType: string) {
   try {
-    const image = imageDecoder(bytes, mimeType);
+    const image = await imageDecoder(bytes, mimeType);
     const dimensions = await imageFrameDimensions(image);
     await image.stats();
     return dimensions;
@@ -31,7 +40,7 @@ export async function validateImageDecode(bytes: Buffer, mimeType: string) {
 }
 
 export async function createGalleryCopy(bytes: Buffer, mimeType: string) {
-  const image = imageDecoder(bytes, mimeType);
+  const image = await imageDecoder(bytes, mimeType);
   switch (mimeType) {
     case "image/png": return image.autoOrient().png().toBuffer();
     case "image/jpeg": return image.autoOrient().jpeg({ quality: 95, chromaSubsampling: "4:4:4" }).toBuffer();
@@ -44,6 +53,7 @@ export async function createGalleryCopy(bytes: Buffer, mimeType: string) {
 }
 
 export async function createImageThumbnail(bytes: Buffer, maxEdge = THUMBNAIL_MAX_EDGE): Promise<Buffer> {
+  const sharp = await loadSharp();
   return sharp(bytes, { failOn: "none", page: 0, pages: 1 })
     .rotate()
     .resize({
@@ -61,6 +71,7 @@ export async function createImageThumbnail(bytes: Buffer, maxEdge = THUMBNAIL_MA
 }
 
 export async function createImageDisplay(bytes: Buffer): Promise<Buffer> {
+  const sharp = await loadSharp();
   return sharp(bytes, { failOn: "none" })
     .rotate()
     .resize({

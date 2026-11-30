@@ -1,13 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import sharp from "sharp";
 import { z } from "zod";
 import type { DatabaseExecutor, DatabaseValue } from "../db/database.js";
 import { consumeRateLimit, writeAuditLog } from "../db/repository.js";
 import type { ServerContext } from "../server/context.js";
 import { personalAssetExpiry, personalAssetKey } from "../services/assetRetention.js";
 import { invalidateImageCapabilities } from "../services/imageCapabilities.js";
-import { createImageThumbnail } from "../services/imageThumbnail.js";
+import { createImageThumbnail, loadSharp } from "../services/imageThumbnail.js";
 type AuthedRequest = FastifyRequest & { user: { id: string } };
 type ExistingContent = { id: string; user_id: string; prompt: string };
 type ExistingProvider = { id: string; kind: string; name: string; base_url: string };
@@ -64,8 +63,9 @@ export function registerAdminImportRoutes(app: FastifyInstance, ctx: ServerConte
     const backup = `temporary/${actor(request)}/import-backup-${token.hash}-${Date.now()}.json`;
     await storage.put(backup, Buffer.from(JSON.stringify({ providers, importedIds: { jobs: newJobs.map(j => j.id), assets: newAssets.map(a => a.id) } })), "application/json");
     const prepared: Record<string, DatabaseValue>[] = [];
+    const sharp = newAssets.length ? await loadSharp() : null;
     for (const a of newAssets) {
-      const image = Buffer.from(a.base64, "base64"); if (image.length > 32 * 1024 * 1024) throw fail("单张图片超过32MB"); const meta = await sharp(image, { limitInputPixels: 100000000 }).metadata(); if (!["png", "jpeg", "webp"].includes(meta.format ?? "")) throw fail("不支持的图片格式"); const key = personalAssetKey(retention, actor(request), `import-${token.hash}-${a.id}`, `image/${meta.format}`);
+      const image = Buffer.from(a.base64, "base64"); if (image.length > 32 * 1024 * 1024) throw fail("单张图片超过32MB"); const meta = await sharp!(image, { limitInputPixels: 100000000 }).metadata(); if (!["png", "jpeg", "webp"].includes(meta.format ?? "")) throw fail("不支持的图片格式"); const key = personalAssetKey(retention, actor(request), `import-${token.hash}-${a.id}`, `image/${meta.format}`);
       const old = await storage.head(key); if (old) { if (hash(await storage.read(key)) !== hash(image)) throw fail("图片对象冲突"); } else { await storage.put(key, image, `image/${meta.format}`); if (hash(await storage.read(key)) !== hash(image)) throw fail("图片上传校验失败"); }
       const thumbPath = `thumbnails/${a.id}.webp`; const thumb = await createImageThumbnail(image); await storage.put(thumbPath, thumb, "image/webp"); await storage.put(`thumbnails/${a.id}-320.webp`, await createImageThumbnail(thumb, 320), "image/webp");
       prepared.push({ id: a.id, user_id: actor(request), job_id: a.job_id, original_path: key, thumb_path: thumbPath, storage_backend: storage.backend, mime_type: `image/${meta.format}`, size_bytes: image.length, status: "ready", expires_at: personalAssetExpiry(retention, actor(request), new Date())?.getTime() ?? null, prompt: a.prompt, params_json: JSON.stringify({ ...a.params, actualWidth: meta.width, actualHeight: meta.height }), created_at: a.created_at });

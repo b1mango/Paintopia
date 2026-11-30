@@ -1,7 +1,23 @@
-import bcrypt from "bcryptjs";
+import { createRequire } from "node:module";
+import type bcryptType from "bcryptjs";
 import { nanoid } from "nanoid";
 import type { AppDatabase, DatabaseExecutor } from "../db/database.js";
 import { writeAuditLog } from "../db/repository.js";
+
+type BcryptModule = typeof bcryptType;
+
+let bcryptPromise: Promise<BcryptModule> | null = null;
+let bcryptSync: BcryptModule | null = null;
+
+function loadBcrypt(): Promise<BcryptModule> {
+  bcryptPromise ??= import("bcryptjs").then((mod) => mod.default);
+  return bcryptPromise;
+}
+
+function loadBcryptSync(): BcryptModule {
+  bcryptSync ??= createRequire(import.meta.url)("bcryptjs") as BcryptModule;
+  return bcryptSync;
+}
 
 export type UserRecord = {
   id: string;
@@ -37,18 +53,20 @@ const userColumns = `
 `;
 
 export function hashPassword(password: string): string {
-  return bcrypt.hashSync(password, 10);
+  return loadBcryptSync().hashSync(password, 10);
 }
 
 export async function hashPasswordAsync(password: string): Promise<string> {
+  const bcrypt = await loadBcrypt();
   return bcrypt.hash(password, 10);
 }
 
 export function verifyPassword(password: string, passwordHash: string): boolean {
-  return bcrypt.compareSync(password, passwordHash);
+  return loadBcryptSync().compareSync(password, passwordHash);
 }
 
 export async function verifyPasswordAsync(password: string, passwordHash: string): Promise<boolean> {
+  const bcrypt = await loadBcrypt();
   return bcrypt.compare(password, passwordHash);
 }
 
@@ -106,7 +124,7 @@ export async function bootstrapAdmin(
       id, email, password_hash, role, status, quota, created_at, updated_at
     ) VALUES (?, ?, ?, 'admin', 'active', 100, ?, ?)
     ON CONFLICT(email) DO NOTHING`,
-    [userId, normalizedEmail, hashPassword(password), now, now]
+    [userId, normalizedEmail, await hashPasswordAsync(password), now, now]
   );
   const admin = await getUserByEmail(db, normalizedEmail);
   if (!admin) throw new Error("Failed to bootstrap admin");

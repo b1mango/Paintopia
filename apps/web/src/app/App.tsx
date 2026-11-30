@@ -3,7 +3,8 @@ import { Suspense, useEffect, useState } from "react";
 import type { ModuleId, PaintopiaUser } from "./appTypes";
 import { lazyPage } from "../lib/lazyPage";
 import { LoginPage } from "../pages/LoginPage";
-import { apiClient } from "../lib/apiClient";
+import { apiClient, isUnauthorizedError } from "../lib/apiClient";
+import { clearAuthSummary, loadAuthSummary, saveAuthSummary, userFromAuthSummary } from "../lib/authSummary";
 
 const DEFAULT_APP_PATH = "/app/create";
 
@@ -14,7 +15,9 @@ export const preloadApp = () => AppShell.preload().then(module => module.preload
 
 export function App() {
   const route = useBrowserRoute();
-  const [user, setUser] = useState<PaintopiaUser | null>(null);
+  const [initialSummary] = useState(() => loadAuthSummary());
+  const [user, setUser] = useState<PaintopiaUser | null>(() => (initialSummary ? userFromAuthSummary(initialSummary) : null));
+  const [authVerified, setAuthVerified] = useState(false);
   const [status, setStatus] = useState<"checking" | "idle" | "loading" | "error">("checking");
   const [error, setError] = useState<string | null>(null);
 
@@ -23,19 +26,35 @@ export function App() {
     apiClient.me()
       .then((currentUser) => {
         if (!cancelled) {
+          saveAuthSummary(currentUser);
           setUser(currentUser);
+          setAuthVerified(true);
           setStatus("idle");
         }
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((meError) => {
+        if (cancelled) return;
+        if (isUnauthorizedError(meError)) {
+          clearAuthSummary();
+          clearMediaCache();
+          setUser(null);
+          setAuthVerified(false);
           setStatus("idle");
+          if (window.location.pathname !== "/login") {
+            navigateTo("/login");
+          }
+          return;
         }
+        if (!initialSummary) {
+          setUser(null);
+        }
+        setAuthVerified(false);
+        setStatus("idle");
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initialSummary]);
 
   useEffect(() => {
     if (status === "checking" || route.path !== "/") {
@@ -50,7 +69,9 @@ export function App() {
     setError(null);
     try {
       const loggedInUser = await apiClient.login(credentials);
+      saveAuthSummary(loggedInUser);
       setUser(loggedInUser);
+      setAuthVerified(true);
       setStatus("idle");
       navigateTo(DEFAULT_APP_PATH);
     } catch (loginError) {
@@ -65,7 +86,9 @@ export function App() {
     setError(null);
     try {
       const registeredUser = await apiClient.register(input);
+      saveAuthSummary(registeredUser);
       setUser(registeredUser);
+      setAuthVerified(true);
       setStatus("idle");
       navigateTo(DEFAULT_APP_PATH);
     } catch (registerError) {
@@ -75,13 +98,15 @@ export function App() {
   }
 
   async function handleLogout() {
+    clearAuthSummary();
     clearMediaCache();
     await apiClient.logout();
     setUser(null);
+    setAuthVerified(false);
     navigateTo("/login");
   }
 
-  if (status === "checking" && route.path !== "/login") {
+  if (status === "checking" && !user && route.path !== "/login") {
     return <div className="boot-screen">Paintopia</div>;
   }
 
@@ -99,6 +124,7 @@ export function App() {
     <AppShell
       user={user}
       activeModule={activeModule}
+      authVerified={authVerified}
       onNavigate={(moduleId) => navigateTo(pathForModule(moduleId))}
       onLogout={handleLogout}
     />

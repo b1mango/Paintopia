@@ -2,6 +2,22 @@ import { mapUploads, putUpload } from "./uploadQueue";
 import type { PaintopiaUser } from "../app/AppShell";
 import type { DailyCheckInResult, DailyCheckInStatus, GalleryTag, ImageProviderCapabilities, PromptLibraryItem } from "@paintopia/shared";
 
+export class ApiRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.status = status;
+  }
+}
+
+export function isUnauthorizedError(error: unknown): boolean {
+  return error instanceof ApiRequestError
+    ? error.status === 401
+    : typeof error === "object" && error !== null && (error as { status?: unknown }).status === 401;
+}
+
 const JSON_HEADERS = {
   "Content-Type": "application/json"
 };
@@ -675,7 +691,7 @@ async function requestGenerationStream(
     } catch {
       // keep status fallback
     }
-    throw new Error(message);
+    throw new ApiRequestError(message, response.status);
   }
   if (!response.body) {
     throw new Error("浏览器未提供流式响应正文");
@@ -757,7 +773,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // keep status fallback
     }
-    throw new Error(message);
+    throw new ApiRequestError(message, response.status);
   }
 
   if (response.status === 204) {
@@ -793,7 +809,7 @@ async function uploadAssetFile(file: File, prompt: string): Promise<GeneratedAss
     } catch {
       // keep status fallback
     }
-    throw new Error(message);
+    throw new ApiRequestError(message, uploadResponse.status);
   }
   return request(`/api/assets/${encodeURIComponent(intent.assetId)}/complete-upload`, {
     method: "POST"
